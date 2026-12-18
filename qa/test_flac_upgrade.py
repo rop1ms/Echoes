@@ -45,7 +45,7 @@ def make_audio(path, lowpass=None, seconds=40, title="Night Drive"):
 class Matching(unittest.TestCase):
     def test_norm_drops_junk_and_feat(self):
         self.assertEqual(fu.norm("Night Drive (Official Audio) feat. Someone"), "night drive")
-        self.assertEqual(fu.norm("Ёлка [HQ]"), "елка")
+        self.assertEqual(fu.norm("Ёлка [HQ]"), "elka")                  # кириллица — латиницей
 
     def test_match_by_tags_and_duration(self):
         t = {"path": "a.mp3", "artist": "Test Artist", "title": "Night Drive (Official Video)", "duration": 200}
@@ -65,6 +65,84 @@ class Matching(unittest.TestCase):
     def test_store_links_are_search_pages(self):
         links = dict(fu.store_links({"artist": "A B", "title": "C"}))
         self.assertIn("bandcamp.com/search?q=A+B+C", links["Bandcamp"])
+
+
+def T(path, artist, title, dur):
+    return {"path": path, "artist": artist, "title": title, "duration": dur}
+
+
+class MessyNames(unittest.TestCase):
+    """Имена как в настоящей медиатеке: сайты-качалки, prod, ft, автор в названии, кириллица, номера."""
+
+    def hit(self, track, flac, others=()):
+        c, score = fu.match(track, list(others) + [flac])
+        self.assertIs(c, flac, f"{track} → {c} ({score})")
+
+    def miss(self, track, *cands):
+        self.assertEqual(fu.match(track, list(cands)), (None, 0.0))
+
+    def test_prod_and_site_suffix(self):
+        self.hit(T("C:/d/2025love prod wa - countdragons - SoundLoadMate.com.mp3", "countdragons", "2025love prod wa", 118),
+                 T("x/countdragons - 2025love.flac", "countdragons", "2025love", 118.4))
+        self.hit(T("C:/d/Adulthood prod slayr & wa - countdragons - SoundLoadMate.com.mp3", "countdragons",
+                   "Adulthood prod slayr & wa", 142), T("x/a.flac", "countdragons", "Adulthood", 141))
+
+    def test_feat_in_title(self):
+        self.hit(T("C:/d/a.mp3", "Jane Remover", "Audiostalker ft lucy bedroque", 192),
+                 T("x/b.flac", "Jane Remover, Lucy Bedroque", "Audiostalker (feat. Lucy Bedroque)", 192))
+
+    def test_topic_and_downloader_tag(self):
+        self.hit(T("C:/d/Animals_KLICKAUD.mp3", "Alex G - Topic", "Animals", 173),
+                 T("x/c.flac", "Alex G", "Animals", 173.5))
+
+    def test_cyrillic_vs_latin(self):
+        self.hit(T("C:/d/911 - СЕРЕГА ПИРАТ - SoundLoadMate.com.mp3", "СЕРЕГА ПИРАТ", "911", 135),
+                 T("x/d.flac", "Serega Pirat", "911", 135))
+
+    def test_artist_inside_title_uploader_as_artist(self):
+        self.hit(T("C:/d/x.mp3", "random uploader", "Linkin Park - Faint (Official Video)", 163),
+                 T("x/e.flac", "Linkin Park", "Faint", 162.6),
+                 [T("x/f.flac", "Linkin Park", "Numb", 185)])
+
+    def test_numbered_file_and_ost_artist(self):
+        self.hit(T("C:/d/02 Linkin Park - One Step Closer.mp3", "", "", 157),
+                 T("x/g.flac", "Linkin Park", "One Step Closer", 157))
+        self.hit(T("C:/d/11 - Versus - Ultrakill OST - SoundLoadMate.com.mp3", "Ultrakill OST", "11 - Versus", 251),
+                 T("x/h.flac", "Heaven Pierce Her", "Versus", 251.2))
+
+    def test_different_songs_and_versions_are_not_matched(self):
+        self.miss(T("C:/d/a.mp3", "Linkin Park", "Faint", 163), T("x/n.flac", "Linkin Park", "Numb", 185))
+        self.miss(T("C:/d/a.mp3", "Korn", "Blind", 258), T("x/b.flac", "Korn", "Blind (sped up)", 214))
+        self.miss(T("C:/d/a.mp3", "Korn", "Blind", 258), T("x/b.flac", "Ghostemane", "Blind", 160))
+
+    def test_library_dicts_are_not_modified(self):
+        t = T("C:/d/a.mp3", "Korn", "Blind", 258)
+        fu.match(t, [T("x/b.flac", "Korn", "Blind", 258)])
+        self.assertEqual(set(t), {"path", "artist", "title", "duration"})
+
+
+@unittest.skipUnless(FF, "нет ffmpeg")
+class BySound(unittest.TestCase):
+    def test_nameless_files_are_matched_by_audio(self):
+        def noise(path, seed, codec=()):
+            subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"anoisesrc=d=60:c=brown:r=44100:a=0.5:seed={seed}", "-af", "volume=0.8",
+                            "-ac", "2", *codec, str(path)], check=True, capture_output=True, timeout=60)
+        with tempfile.TemporaryDirectory() as d:
+            mp3 = Path(d) / "random_upload_123.mp3"
+            noise(mp3, 7, ["-c:a", "libmp3lame", "-b:a", "128k"])
+            right, wrong = Path(d) / "Track 01.flac", Path(d) / "Track 02.flac"
+            noise(right, 7)
+            noise(wrong, 99)
+            track = {"path": str(mp3), "artist": "", "title": "random upload 123", "duration": 60}
+            cands = [fu.read_meta(str(wrong)), fu.read_meta(str(right))]
+            sim_r = fu.audio_similarity(fu.fingerprint(str(mp3), 60), fu.fingerprint(str(right), 60))
+            sim_w = fu.audio_similarity(fu.fingerprint(str(mp3), 60), fu.fingerprint(str(wrong), 60))
+            self.assertGreater(sim_r, fu.AUDIO_SAME, (sim_r, sim_w))
+            self.assertLess(sim_w, fu.AUDIO_SAME, (sim_r, sim_w))
+            c, how = fu.find_flac(track, cands)
+            self.assertEqual(Path(c["path"]).name, "Track 01.flac")
+            self.assertIn("по звуку", how)
 
 
 @unittest.skipUnless(FF, "нет ffmpeg")

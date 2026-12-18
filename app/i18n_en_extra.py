@@ -3656,3 +3656,70 @@ TEMPLATES.update({'Заменить на FLAC ({0})…': 'Replace with FLAC ({0}
                   'Купить в lossless: {0}': 'Buy lossless: {0}', 'FLAC вместо MP3: {0}': 'FLAC instead of MP3: {0}',
                   'Заменено на FLAC: {0}.': 'Replaced with FLAC: {0}.',
                   'MP3 в коллекции: {0} · отмечено: {1}': 'MP3s in the collection: {0} · checked: {1}'})
+EXACT.update({                                          # «Музыка на телефон» (card_sync) — SD-карта для ECHOES Lite
+    'Музыка на телефон': 'Music to phone',
+    'SD-карта для ECHOES Lite: треки с тегами и обложками, плейлисты и «Мне нравится» — докопирует только новое':
+        'SD card for ECHOES Lite: tracks with tags and covers, playlists and Liked — copies only what is new',
+    'Вставьте SD-карту телефона в компьютер. ECHOES положит на неё треки с правильными названиями, исполнителями, '
+    'альбомами и обложками, плейлисты и «Мне нравится» — ECHOES Lite на телефоне подхватит всё сам. В следующий '
+    'раз докопируется только новое.':
+        'Put the phone\'s SD card into the computer. ECHOES will copy tracks with proper titles, artists, albums and '
+        'covers, plus playlists and Liked — ECHOES Lite on the phone picks it all up. Next time only new tracks are '
+        'copied.',
+    'Обновить': 'Refresh',
+    'Другая папка…': 'Other folder…',
+    'Карта не найдена — вставьте её в компьютер': 'No card found — insert it into the computer',
+    'Вся медиатека': 'Whole library',
+    'Выбранное': 'Selected',
+    'Плейлисты': 'Playlists',
+    'Исполнители': 'Artists',
+    'Альбомы': 'Albums',
+    'Поиск…': 'Search…',
+    'Записывать теги и обложку в сами файлы на карте (для других плееров телефона)':
+        'Write tags and cover into the files on the card (for other players on the phone)',
+    'Убирать с карты треки, снятые с выбора (только те, что положил ECHOES)':
+        'Remove tracks you unselected from the card (only ones ECHOES put there)',
+    'Синхронизировать': 'Sync',
+    'Остановить': 'Stop',
+    'ECHOES Lite на карту…': 'ECHOES Lite to card…',
+    'Извлечь карту': 'Eject card',
+    'Закрыть': 'Close',
+    'Сверяю карту с медиатекой…': 'Comparing the card with the library…',
+    'Выберите карту.': 'Choose a card.',
+    'Не получилось прочитать карту.': 'Could not read the card.',
+    'Извлекаю карту…': 'Ejecting the card…',
+    'Начинаю…': 'Starting…',
+    'Обложки и плейлисты…': 'Covers and playlists…',
+    'Музыка на карте обновлена': 'Music on the card is updated',
+    'Синхронизация остановлена': 'Sync stopped',
+    'Плейлистов пока нет': 'No playlists yet',
+    'Исполнителей нет': 'No artists',
+    'Альбомов нет — у треков не указан альбом': 'No albums — tracks have no album set',
+    'Нет карты. Если телефон подключён кабелем — вставьте карту в картридер или выберите папку кнопкой «Другая папка…».':
+        'No card. If the phone is on a cable, put the card into a card reader or pick a folder with "Other folder…".',
+    'Карта отключилась. Вставьте её снова и нажмите «Синхронизировать» — продолжу с того же места.':
+        'The card was disconnected. Insert it again and press Sync — it continues where it stopped.',
+})
+EXACT.update({                                          # «Музыка на телефон»: тексты песен
+    'Тексты песен с таймингами (ECHOES Lite покажет их в «Тексте»)':
+        'Synced lyrics (ECHOES Lite shows them under "Lyrics")',
+    'Искать в интернете тексты, которых ещё нет (один раз на трек)':
+        'Search the internet for missing lyrics (once per track)',
+    'Без текста…': 'No lyrics…',
+    'Треки без текста с таймингами — найти текст вручную': 'Tracks without synced lyrics — find lyrics by hand',
+    'Треки без текста': 'Tracks without lyrics',
+    'Найти текст…': 'Find lyrics…',
+    'У всех выбранных треков есть текст.': 'All selected tracks have lyrics.',
+    'Тексты, обложки и плейлисты…': 'Lyrics, covers and playlists…',
+    'У этих треков нет текста с таймингами — на телефоне у них не будет «Текста». Выберите трек и нажмите '
+    '«Найти текст…»: запрос можно поменять, а из найденного выбрать любой вариант (лучше — с пометкой «С '
+    'таймингами»). Выбранный текст попадёт на карту при следующей синхронизации и появится в самом ECHOES.':
+        'These tracks have no synced lyrics, so the phone will show no lyrics for them. Pick a track and press '
+        '"Find lyrics…": you can change the query and choose any result (preferably one marked "Synced"). The '
+        'chosen lyrics go to the card on the next sync and also show up in ECHOES itself.',
+})
+EXACT.update({
+    'Начала онлайн-треков': 'Online track intros',
+    'Первые секунды песен, чтобы они включались сразу. Сохранятся заново при прослушивании.':
+        'The first seconds of songs, so they start right away. Saved again as you listen.',
+})

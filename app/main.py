@@ -1226,7 +1226,9 @@ class MainWindow(QMainWindow):
         # стриминг: онлайн-треки («stream:…») играют сразу, ссылки на поток готовятся заранее
         import stream_core
         self.streams = stream_core.resolver(lambda fn: self._ui_bridge.call.emit(fn))
-        self.engine.url_resolver = self.streams.cached
+        self.engine.url_resolver = self.streams.play_url
+        self.streams.on_cover = self._stream_cover_ready
+        QTimer.singleShot(6000, self.streams.warm_import)
         self._stream_token = 0
         # фоновое изучение библиотеки (жанры/звук) — через 10 с после старта
         QTimer.singleShot(10000, self._start_music_intel)
@@ -4600,10 +4602,13 @@ class MainWindow(QMainWindow):
         if not 0<=idx<len(tracks): return
         t=tracks[idx]
         if str(t.get("path", "")).startswith("stream:"):
-            if not self.streams.cached(t["path"]):          # ссылки на поток ещё нет — достать и включить
+            if not self.streams.ready(t["path"]):           # ни ссылки, ни начала трека — достать и включить
                 self._stream_wait(idx, context, rebuild_shuffle, t, start_sec=start_sec)
                 return
             self._stream_apply_info(t)
+            if not self.streams.cached(t["path"]):          # играет сохранённое начало, ссылка — тем временем
+                self.streams.resolve(t, lambda ok, _d, t=t: ok and (self._stream_cover_ready(str(t["path"])),
+                                                                    self._stream_apply_info(t)), urgent=True)
         elif not Path(t.get("path","")).exists():
             QMessageBox.warning(self,"Файл не найден",t.get("path","")); return
         self._stream_token += 1                          # ручной выбор другого трека отменяет ожидание потока
@@ -4730,6 +4735,20 @@ class MainWindow(QMainWindow):
         if changed:
             QTimer.singleShot(1500, lambda: save_json(PL_FILE, self.playlists))
 
+    def _stream_cover_ready(self, path):
+        """Обложка онлайн-трека докачалась, когда он уже играет, — показать её."""
+        t = self._current_track() or {}
+        if str(t.get("path", "")) != path or (t.get("cover") and Path(t["cover"]).exists()):
+            return
+        self._stream_apply_info(t)
+        if not t.get("cover"):
+            return
+        self._show_track_cover(t)
+        if getattr(self, "_ya", None) is not None:
+            self._ya.refresh_cover(t)
+        self._apply_cover_theme(t["cover"])
+        self._update_discord_rpc()
+
     def _stream_prefetch(self):
         """Следующие 3 трека очереди: ссылки на поток — заранее, первый — сразу в кэш движка."""
         try:
@@ -4743,6 +4762,7 @@ class MainWindow(QMainWindow):
             if self.streams.cached(p):
                 if k == 0:
                     self.engine.preload(p)
+                self.streams.prefetch_head(p)
                 continue
 
             def ready(ok, _d, p=p, first=(k == 0)):
@@ -4888,6 +4908,12 @@ class MainWindow(QMainWindow):
         album=t.get("album") or "Unknown album"
         self.artist_lbl.setText(f"{artist}  ·  {album}")
         dur=float(self.engine.duration or t.get("duration",0) or 0); self.t_tot.setText(self._fmt(dur)); self.t_cur.setText("00:00"); self.seek.setValue(0)
+        self._show_track_cover(t)
+        # Плавный fade-in заголовка
+        self._fade_in(self.title_lbl)
+        self._fade_in(self.artist_lbl)
+
+    def _show_track_cover(self, t):
         cover=t.get("cover","")
         valid_cover = cover if cover and Path(cover).exists() else None
         self.vinyl.set_cover(valid_cover)
@@ -4905,9 +4931,6 @@ class MainWindow(QMainWindow):
             self._winamp_update_display(t)
         if getattr(self, "_crate", None) is not None:
             self._crate_refresh(t)
-        # Плавный fade-in заголовка
-        self._fade_in(self.title_lbl)
-        self._fade_in(self.artist_lbl)
 
     def _fade_in(self, widget):
         if getattr(self, "_lyrics_mode", False):

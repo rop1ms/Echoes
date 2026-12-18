@@ -22,7 +22,7 @@ DATA = data_home.root()
 PENDING = "restore_pending.zip"
 MANIFEST = "echoes_backup.json"
 SKIP_DIRS = {"covers", "net_cache", "wave_cache", "noise_cache", "ui_cache", "dj_cache", "clips", "import",
-             "avatars_cache", "__pycache__", "emoji"}
+             "avatars_cache", "stream_heads", "__pycache__", "emoji"}
 SKIP_FILES = {PENDING, "playlists.before-auto-cleanup.json"}
 
 

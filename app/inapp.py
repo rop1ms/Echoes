@@ -193,6 +193,14 @@ class Layer(QWidget):
             host.installEventFilter(self)
         content.installEventFilter(self)
         _layers.append(self)
+        # страница внутри панели прозрачная (фон — стекло панели), поэтому то, что под ней (поиск и разделы
+        # настроек), просвечивало сквозь строку «‹ Назад». Пока страница открыта — прячем, при закрытии вернём.
+        self._covered = []
+        if host is not None:
+            for w in host.findChildren(QWidget, "", Qt.FindChildOption.FindDirectChildrenOnly):
+                if w is not self and w.isVisible():
+                    w.hide()
+                    self._covered.append(w)
         self._relayout()
         # The blocked page behind the dialog need not be composited on every
         # mouse move. Keep its appearance while moving/resizing the glass card.
@@ -270,7 +278,8 @@ class Layer(QWidget):
                 return True
             if t == QEvent.Type.MouseButtonRelease:
                 self._drag = None
-        elif obj is self.content and t == QEvent.Type.Hide and not self._closing:
+        elif obj is self.content and t == QEvent.Type.Hide and not self._closing and self.content.isHidden():
+            # isHidden — само окно скрыли (закрыли); а не весь слой спрятала страница, открытая поверх
             # диалог сам закрылся (кнопка «Закрыть», accept, reject…). Не прямо здесь: Qt ещё внутри скрытия
             # окна, а _finish переподвешивает его к другому родителю — так «Конструктор стримера» ронял
             # ECHOES при закрытии (access violation)
@@ -344,6 +353,12 @@ class Layer(QWidget):
             pass
         if self in _layers:
             _layers.remove(self)
+        for w in getattr(self, "_covered", ()):                # вернуть настройки, что прятались под страницей
+            try:
+                w.show()
+            except RuntimeError:
+                pass
+        self._covered = []
         try:
             if self.content.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose):
                 self.content.deleteLater()

@@ -4341,6 +4341,19 @@ class YaShell(QWidget):
         if ph_ is not None:
             ph_.tick(playing, pos, dur)
 
+    def refresh_cover(self, t):
+        """Обложка онлайн-трека докачалась: только картинки — трек тот же, «волну» и статистику не трогать."""
+        cov, path = t.get("cover", ""), str(t.get("path", ""))
+        self.p_cover.set_cover(cov, path)
+        self.l_cover.set_cover(cov, path)
+        self.wave.cover.setPixmap(cover_pixmap(cov, 60, 6, seed=path))
+        if hasattr(self.wave, "set_track"):
+            self.wave.set_track(self.wave.cover.pixmap())
+        ph_ = self.__dict__.get("ph")
+        if ph_ is not None and ph_.ready:
+            ph_.track_changed(t)
+        TrackListView.refresh_visible()
+
     def _on_track_changed(self, t):
         ph_ = self.__dict__.get("ph")
         if ph_ is not None and ph_.ready:
@@ -6964,6 +6977,11 @@ class YaShell(QWidget):
         sec("library", "MP3 → FLAC", "Заменить MP3 выбранных треков настоящими FLAC из ваших папок — с проверкой "
             "на подделку", "download", lambda: flac_upgrade.FlacUpgrade(w),
             "flac lossless без потерь качество hi-res hires заменить mp3 на flac улучшить звук cd рип", height=420)
+        import card_sync
+        row("library", "Музыка на телефон", "SD-карта для ECHOES Lite: треки с тегами и обложками, плейлисты и "
+            "«Мне нравится» — докопирует только новое", "download", [("Открыть", lambda: card_sync.open_page(w))],
+            "телефон sd карта памяти флешка samsung самсунг duos android андроид echoes lite перенести скинуть "
+            "синхронизация itunes айтюнс")
         sec("library", "Найти пропавшие треки", "Треки, файлы которых на диске, а в коллекции их нет", "search",
             lambda: si.LostTracks(w), "пропавшие треки вернуть восстановить коллекция")
         # ── Инструменты ──

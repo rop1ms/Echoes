@@ -23,7 +23,10 @@
     готовые ссылки на поток — до срока их жизни: после перезапуска и при повторе поиска уже нет;
   * наведение мыши на онлайн-трек — подсказка (hint): отдельный поток готовит ссылку, пока курсор над
     треком (берётся только последняя подсказка — проводили мышью по ряду — не копим очередь);
-  * клик (urgent) — в своём пуле, не ждёт заготовки следующих треков и подсказки.
+  * клик (urgent) — в своём пуле, не ждёт заготовки следующих треков и подсказки;
+  * загрузчик yt-dlp не создаётся заново на каждый трек: ссылка приходит вдвое быстрее (2.35 → 1.18 с);
+  * обложка качается уже после ссылки и звук не задерживает (on_cover сообщит, когда готова);
+  * начала треков YouTube лежат на диске и играют сразу, пока ищется ссылка (stream_head).
 """
 from __future__ import annotations
 
@@ -120,6 +123,12 @@ class StreamResolver:
         self._hint_ev = threading.Event()
         self._hint_thread = None
         self._saved = 0.0
+        self.on_cover = None                               # fn(путь) — обложка докачалась (GUI-поток)
+        self.covers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="stream-cover")
+        self.known = {}                                    # путь → словарь трека (для повторного поиска)
+        import stream_head
+        self.heads = stream_head.HeadStore(CACHE_FILE.with_name("stream_heads"))
+        self.local = stream_head.Local(self.heads, self._link)
         self._load()
 
     # ── кэш на диске ──
@@ -162,11 +171,53 @@ class StreamResolver:
         with self.lock:
             return dict(self.cache.get(path) or {})
 
+    # ── начала треков (stream_head) ──
+    def ready(self, path: str) -> bool:
+        """Можно включать прямо сейчас: есть ссылка или сохранённое начало."""
+        return self.cached(path) is not None or self.has_head(path)
+
+    def has_head(self, path: str) -> bool:
+        import stream_head
+        return is_stream(path) and self.heads.has(path) and not stream_head.system_proxy()
+
+    def play_url(self, path: str) -> str | None:
+        """Адрес для VLC: через локальный сервер (YouTube) или прямая ссылка (всё остальное)."""
+        import stream_head
+        direct = self.cached(path)
+        if not stream_head.system_proxy() and (stream_head.identity(direct) if direct else self.heads.has(path)):
+            url = self.local.url(path)
+            if url:
+                return url
+        return direct
+
+    def _link(self, path: str, fresh: bool) -> str:
+        """Для локального сервера: ссылка на поток, при нужде дождаться её ('' — не вышло)."""
+        import stream_head
+        if fresh:
+            self.forget(path)
+        url = self.cached(path)
+        if url:
+            return url
+        with self.lock:
+            track = dict(self.known.get(path) or {"path": path, "url": "" if path.startswith(FIND) else path[len(PREFIX):]})
+        ev = threading.Event()
+        self.resolve(track, lambda _ok, _d: ev.set(), urgent=True, direct_cb=True)
+        ev.wait(stream_head.LINK_WAIT)
+        return self.cached(path) or ""
+
     # ── разрешение ──
-    def resolve(self, track: dict, cb=None, urgent=False):
+    def resolve(self, track: dict, cb=None, urgent=False, direct_cb=False):
         """Достать ссылку в фоне. cb(ok: bool, info_or_error) — в GUI-потоке (если задан ui_call).
-        urgent — трек включают прямо сейчас: свой пул, без очереди за заготовками."""
+        urgent — трек включают прямо сейчас: свой пул, без очереди за заготовками.
+        direct_cb — звать cb в том же фоновом потоке (его ждёт локальный сервер, а не интерфейс)."""
         path = str(track.get("path", ""))
+        if cb and direct_cb:
+            cb.direct = True
+        with self.lock:
+            self.known.pop(path, None)
+            self.known[path] = dict(track)
+            if len(self.known) > 600:
+                self.known.pop(next(iter(self.known)))
         if self.cached(path):
             if cb:
                 self._call(cb, True, self.info(path))
@@ -182,7 +233,7 @@ class StreamResolver:
             else:
                 self.waiting[path] = [cb] if cb else []
             self.waiting_t[path] = time.time()
-        (self.urgent if urgent else self.pool).submit(self._work, dict(track))
+        (self.urgent if urgent else self.pool).submit(self._work, dict(track), not urgent)
 
     def forget(self, path: str):
         """Ссылка оказалась мёртвой (VLC не открыл поток / поток оборвался) — при следующем включении взять новую."""
@@ -264,13 +315,35 @@ class StreamResolver:
                 return                                     # недавно не нашлось — не долбим сеть
             self.resolve(track)
 
+    def prefetch_head(self, path: str):
+        """Ссылка уже есть (запомнена с прошлого раза) — докачать и начало трека."""
+        url = self.cached(path)
+        if url and not self.heads.has(path):
+            def run():
+                try:
+                    self.local.fetch_head(path, url)
+                except Exception as e:                     # noqa: BLE001
+                    print("[stream] head:", type(e).__name__)
+            self.pool.submit(run)
+
+    def warm_import(self):
+        """В простое после запуска: загрузить yt-dlp (0.9 с), чтобы этого не ждал первый клик."""
+        def run():
+            import bgproc
+            bgproc.idle_wait()
+            try:
+                import yt_dlp                              # noqa: F401
+            except Exception as e:                         # noqa: BLE001
+                print("[stream] yt-dlp:", e)
+        threading.Thread(target=run, daemon=True, name="stream-warm-import").start()
+
     def _call(self, cb, ok, data):
-        if self.ui_call is not None:
+        if self.ui_call is not None and not getattr(cb, "direct", False):
             self.ui_call(lambda: cb(ok, data))
         else:
             cb(ok, data)
 
-    def _work(self, track):
+    def _work(self, track, head=True):
         path = str(track.get("path", ""))
         try:
             res = self._resolve_now(track)
@@ -289,11 +362,40 @@ class StreamResolver:
                         self.cache.pop(k, None)
             cbs = self.waiting.pop(path, [])
             self.waiting_t.pop(path, None)
+        if ok and not head:
+            try:
+                self.local.warm(path, res["url"])
+            except Exception as e:                         # noqa: BLE001
+                print("[stream] warm:", type(e).__name__)
         for cb in cbs:
             if cb:
                 self._call(cb, ok, dict(res) if ok else res)
         if ok:
             self._save()
+            if res.get("thumb") and not res.get("cover"):
+                try:
+                    self.covers.submit(self._fetch_cover, path, res["thumb"])
+                except RuntimeError:                       # плеер закрывается
+                    pass
+            if head:                                       # заготовка: ещё и начало трека
+                try:
+                    self.local.fetch_head(path, res["url"])
+                except Exception as e:                     # noqa: BLE001
+                    print("[stream] head:", type(e).__name__)
+
+    def _fetch_cover(self, path, thumb):
+        try:
+            import artist_net
+            cover = artist_net.image(thumb)
+        except Exception:                                  # noqa: BLE001
+            return
+        if not cover:
+            return
+        with self.lock:
+            if path in self.cache:
+                self.cache[path]["cover"] = cover
+        if self.on_cover is not None:
+            self._call(lambda _ok, _d: self.on_cover(path), True, None)
 
     def _resolve_now(self, track) -> dict:
         path = str(track.get("path", ""))
@@ -340,7 +442,8 @@ class StreamResolver:
         if thumb:
             try:
                 import artist_net
-                out["cover"] = artist_net.image(thumb)
+                out["thumb"] = thumb                       # нет в кэше — докачается после ссылки
+                out["cover"] = artist_net.cached_image(thumb)
             except Exception:                              # noqa: BLE001
                 pass
         return out
@@ -358,8 +461,16 @@ class StreamResolver:
         import yt_dlp
         opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True,
                 "format": "bestaudio[ext=m4a]/bestaudio[acodec=opus]/bestaudio/best", "socket_timeout": 10}
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        try:
+            ydl = _YDL.pop()                               # свободный загрузчик с открытыми соединениями
+        except IndexError:
+            ydl = yt_dlp.YoutubeDL(opts)
+        try:
             info = ydl.extract_info(page, download=False)
+        except Exception:
+            ydl.close()                                    # после ошибки — не переиспользовать
+            raise
+        _YDL.append(ydl)
         if info and info.get("entries"):
             info = next((e for e in info["entries"] if e), None) or {}
         direct = (info or {}).get("url")
@@ -368,6 +479,7 @@ class StreamResolver:
         return direct, info
 
 
+_YDL: list = []                                        # свободные YoutubeDL; одним пользуется один поток
 _RESOLVER: StreamResolver | None = None
 
 
