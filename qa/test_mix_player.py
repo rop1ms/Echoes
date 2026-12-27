@@ -51,6 +51,7 @@ _st = json.loads((data / "settings.json").read_text("utf-8"))
 _st.update(own_audio_output=True, loudness_norm=False, volume=100, vinyl_pause_fx=False)
 (data / "settings.json").write_text(json.dumps(_st), encoding="utf-8")
 
+import audio_engine  # noqa: E402,F401 — первым, как в плеере: он находит VLC
 import audio_native  # noqa: E402
 import audio_out  # noqa: E402
 
@@ -491,5 +492,10 @@ print(f"закрылся за {time.perf_counter() - t:.1f} с", flush=True)
 late = [e for e in errors if "access violation" in str(e)]
 if late:
     print("FAIL обращение к закрытому звуку", flush=True)
-    sys.exit(1)
+    fails.append("закрытый звук")
+import atomic_json  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+atomic_json.flush(8.0)
+sys.stdout.flush()
+main._dispose_qt(QApplication.instance(), win)              # выход как у приложения: сначала окна Qt, потом Python
 sys.exit(1 if fails else 0)

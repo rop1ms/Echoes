@@ -34,16 +34,19 @@ struct Decoder {
     int64_t first = 0, wr = 0, rd = 0;                      // номера кадров исходника (48 кГц)
     bool eof = false, failed = false, quit = false;
     int64_t skip = 0;
-    HANDLE proc = nullptr;
+    HANDLE proc = nullptr, job = nullptr;                   // job — ffmpeg вместе со всеми, кого он запустил
     std::wstring cmd;
     std::thread th;
     Decoder(const wchar_t* c, int64_t discard, int64_t start) : ring(RING * 2), first(start), wr(start), rd(start),
         skip(discard), cmd(c) { th = std::thread([this] { run(); }); }
     ~Decoder() {
-        { std::lock_guard<std::mutex> l(mu); quit = true; if (proc) TerminateProcess(proc, 1); }
+        { std::lock_guard<std::mutex> l(mu); quit = true; kill(); }
         cv.notify_all();
         if (th.joinable()) th.join();
     }
+    // ffmpeg из PATH бывает прослойкой (winget, choco, pip): убитая, она бросала настоящий ffmpeg с нашей трубой,
+    // ReadFile ждал вечно, а с ним — остановка звука и весь плеер. Задание закрывает всю семью. Под mu.
+    void kill() { if (job) TerminateJobObject(job, 1); if (proc) TerminateProcess(proc, 1); }
     void finish(bool bad) { std::lock_guard<std::mutex> l(mu); eof = true; failed = bad && wr == first; cv.notify_all(); }
     void run() {
         SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
@@ -61,12 +64,18 @@ struct Decoder {
         si.StartupInfo.hStdInput = nul; si.StartupInfo.hStdOutput = w; si.StartupInfo.hStdError = nul; si.lpAttributeList = al;
         PROCESS_INFORMATION pi{};
         std::vector<wchar_t> line(cmd.begin(), cmd.end()); line.push_back(0);
-        BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+        BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
                                  nullptr, nullptr, &si.StartupInfo, &pi);
         DeleteProcThreadAttributeList(al); CloseHandle(w); CloseHandle(nul);
         if (!ok) { CloseHandle(r); return finish(true); }
-        CloseHandle(pi.hThread);
-        { std::lock_guard<std::mutex> l(mu); proc = pi.hProcess; if (quit) TerminateProcess(proc, 1); }
+        HANDLE j = CreateJobObjectW(nullptr, nullptr);
+        if (j) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{}; li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(j, JobObjectExtendedLimitInformation, &li, sizeof li);
+            if (!AssignProcessToJobObject(j, pi.hProcess)) { CloseHandle(j); j = nullptr; }
+        }
+        { std::lock_guard<std::mutex> l(mu); proc = pi.hProcess; job = j; if (quit) kill(); }
+        ResumeThread(pi.hThread); CloseHandle(pi.hThread);
         std::vector<float> buf(8192); size_t have = 0;       // байты, остаток неполного кадра
         for (;;) {
             DWORD got = 0;
@@ -90,7 +99,7 @@ struct Decoder {
             size_t used = size_t(frames) * 8; std::memmove(buf.data(), reinterpret_cast<char*>(buf.data()) + used, have - used); have -= used;
         }
         CloseHandle(r);
-        { std::lock_guard<std::mutex> l(mu); TerminateProcess(proc, 0); CloseHandle(proc); proc = nullptr; }
+        { std::lock_guard<std::mutex> l(mu); kill(); CloseHandle(proc); proc = nullptr; if (job) CloseHandle(job); job = nullptr; }
         finish(true);
     }
     bool has(int64_t end) { std::lock_guard<std::mutex> l(mu); return eof || wr >= end; }
