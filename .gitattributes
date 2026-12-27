@@ -12,3 +12,4 @@
 *.ttf binary
 *.dll binary
 *.exe binary
+*.apk binary

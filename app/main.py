@@ -446,7 +446,11 @@ class MainWindow(QMainWindow):
         self.resize(1120, 720)
         self.setMinimumSize(860, 600)
 
-        self.engine = AudioEngine()
+        from mix_engine import MixAudioEngine                  # обычный движок; «Микс» включается по плейлисту
+        self.engine = MixAudioEngine()
+        from mix_ctl import MixController
+        self.mix = MixController(self)
+        self._mix_skips = 0
         self.engine.duration_changed.connect(self._on_engine_duration)
         self.engine.position_changed.connect(self._on_engine_position)
         self.engine.state_changed.connect(self._on_engine_state)
@@ -4610,13 +4614,27 @@ class MainWindow(QMainWindow):
                 self.streams.resolve(t, lambda ok, _d, t=t: ok and (self._stream_cover_ready(str(t["path"])),
                                                                     self._stream_apply_info(t)), urgent=True)
         elif not Path(t.get("path","")).exists():
+            if getattr(self, "_advancing", False) and self.mix.is_on(self.mix.scope_of(context)) \
+                    and self._mix_skips < len(tracks):     # «Микс» не встаёт из-за пропавшего файла — дальше по списку
+                self._mix_skips += 1
+                self._toast(f"Файл не найден: «{sanitize_title(t.get('title', ''))}» — пропускаю")
+                self.current_index, self.queue_context = idx, context
+                if self.shuffle and idx in self._shuffle_queue:
+                    self._shuffle_pos = self._shuffle_queue.index(idx)
+                QTimer.singleShot(0, lambda: self._advance(1))
+                return
             QMessageBox.warning(self,"Файл не найден",t.get("path","")); return
         self._stream_token += 1                          # ручной выбор другого трека отменяет ожидание потока
 
         if getattr(self, "_preview", None) is not None:
             self._preview.stop(resume=False)         # превью из поиска не должно играть поверх трека
-        ok = self.engine.load(t["path"], autoplay=True, start_sec=start_sec)
+        self.mix.ctx = context                       # движок спросит: этот список играет «Миксом»?
+        try:
+            ok = self.engine.load(t["path"], autoplay=True, start_sec=start_sec)
+        finally:
+            self.mix.ctx = None
         if not ok: return
+        self._mix_skips = 0
         # При смене трека сбрасываем пресеты — temp файл реверба уже не актуален
         if self.engine.preset_mode is not None:
             self.engine.preset_mode = None
@@ -4854,6 +4872,8 @@ class MainWindow(QMainWindow):
             a.setEnabled(False)
             a.setText("Показать в проводнике (онлайн-трек)")
             menu.addAction("Скачать трек", lambda: self.stream_download(t))
+        import track_trim
+        track_trim.actions(self, menu, t)                  # «Обрезать…», «Вернуть до обрезки»
         return a
 
     def ctx_title(self, ctx=None) -> str:
@@ -5288,7 +5308,7 @@ class MainWindow(QMainWindow):
         было без задержки на открытие/парсинг файла."""
         tracks = self.library if self.queue_context == "library" else \
                  self.playlists.get(self.queue_context, {}).get("tracks", [])
-        if not tracks or self.current_index < 0:
+        if not tracks or self.current_index < 0 or self.engine.mix_active:
             return
 
         if self.shuffle and len(tracks) > 1:
@@ -5394,7 +5414,7 @@ class MainWindow(QMainWindow):
                 pass
             cur_ms = int(position * 1000 * f)
             tot_ms = int(duration * 1000 * f)
-            self.lyrics_view.set_position(cur_ms)
+            self.lyrics_view.set_position(position * 1000 * f, f * float(getattr(self.engine, "speed", 1.0) or 1.0))
             self.lyrics_view.set_time(cur_ms, tot_ms)
 
         # Гэплесс / кроссфейд: за N мс до конца трека стартуем следующий.
@@ -5640,7 +5660,11 @@ class MainWindow(QMainWindow):
         tries[path] = tries.get(path, 0) + 1
         at_path, at = getattr(self, "_heard_at", ("", 0.0))
         at = max(0.0, at - 1.0) if at_path == path else 0.0
-        self.streams.forget(path)
+        if tries[path] >= 2:                             # и свежая ссылка не играет — та же песня с другой страницы
+            self.streams.page_failed(path)
+            note = "Этот источник не играет — беру другой…"
+        else:
+            self.streams.forget(path)
         self._toast(note)
         token = self._stream_token
 
@@ -8680,6 +8704,7 @@ class MainWindow(QMainWindow):
                 self._downloader_dialog.manager.cancel()
         except Exception:pass
         self.loudness.shutdown()
+        self.mix.shutdown()
         try:self.engine.stop();self.engine.shutdown()
         except Exception:pass
         try:self._autotag_flush(all_=True)               # найденные теги играющего трека — в файл, раз он закрыт
@@ -8886,11 +8911,11 @@ if __name__=="__main__":
             save_json(SETTINGS_FILE, _ps)
     except Exception as _e:                            # noqa: BLE001
         print("[sys]", _e)
-    _native_intro = False
+    _native_intro = _quiet = False
     try:                  # заставка в своём потоке — сразу, пока строится окно (intro_win.cpp)
         import intro_anim
         _st = load_json(SETTINGS_FILE, {})             # с учётом ещё не записанного (запись — в фоне)
-        if intro_anim.enabled(_st):
+        if intro_anim.enabled(_st) and not intro_anim.game_in_front():
             _native_intro = intro_anim.start_native()
     except Exception as _e:                            # noqa: BLE001
         print("[intro]", _e)
@@ -8899,7 +8924,11 @@ if __name__=="__main__":
     _strace.mark("window_built")
     try:                  # заставка: линия и надпись ECHOES, потом сборка сцены (Настройки → Оформление)
         import intro_anim
-        if intro_anim.enabled(win.settings) and not _native_intro:
+        _quiet = intro_anim.game_in_front()            # за игрой — свёрнутым: ни заставки, ни окна поверх неё
+        if _quiet and _native_intro:
+            intro_anim.cancel()
+            _native_intro = False
+        elif intro_anim.enabled(win.settings) and not _native_intro and not _quiet:
             intro_anim.play(win)                       # без DLL — прежняя заставка поверх окна
     except Exception as _e:                            # noqa: BLE001
         print("[intro]", _e)
@@ -8908,7 +8937,12 @@ if __name__=="__main__":
         ya_wave.gpu_anchor(win)
     except Exception as _e:                            # noqa: BLE001
         print("[gpu] anchor:", _e)
-    win.show()
+    if _quiet:
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        win.showMinimized()
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+    else:
+        win.show()
     _strace.mark("shown")
     _strace.after_show(win)
     try:                  # запуск удался — откат больше не нужен; после отката — сказать почему
@@ -8942,6 +8976,11 @@ if __name__=="__main__":
         warmup.start(win)
     except Exception as _e:                            # noqa: BLE001
         print("[warmup]", _e)
+    try:                  # плейлисты с площадок: раз в день добавить новые треки
+        import playlist_sync
+        playlist_sync.install(win)
+    except Exception as _e:                            # noqa: BLE001
+        print("[playlist sync]", _e)
     try:                  # новая версия на GitHub — кнопка «Обновить» в шапке (github_update.py)
         import github_update
         github_update.install(win)

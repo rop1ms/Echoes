@@ -233,7 +233,9 @@ class LyricsScrollPanel(QWidget):
         self._target = 0.0
         self._manual_until = 0.0
         self._hover = -1
-        self._pos = (0, 0.0)        # (ms, monotonic) — последняя позиция от плеера
+        self._pos = (0, 0.0)        # (ms, perf_counter) — последняя позиция от плеера
+        self._rate = 1.0            # мс текста за мс времени (скорость воспроизведения)
+        self._shown_at = None       # (ms, perf_counter) — что показано: ровный ход, назад — только при перемотке
         self._dots = None           # (y_center, progress) или None
         self._dots_a = 0.0
         self.seek_cb = None
@@ -333,6 +335,7 @@ class LyricsScrollPanel(QWidget):
         self._texts = [(ln.get('text') or '').strip() for ln in lines]
         self._ms = [int(ln.get('ms', -1)) for ln in lines]
         self._words = [ln.get('words') or None for ln in lines]
+        self._shown_at = None
         self._est = [None] * len(lines)                        # тайминги слов: оценка → уточнение по звуку
         if timed and not all(self._words):
             try:
@@ -360,9 +363,15 @@ class LyricsScrollPanel(QWidget):
         if not self._ms or self._pos[0] <= 0:
             self._set_idx(idx)
 
-    def set_pos_ms(self, ms: int):
-        self._pos = (int(ms), time.monotonic())
+    def set_pos_ms(self, ms: float, rate: float = 1.0):
+        self._pos = (float(ms), time.perf_counter())
+        self._rate = max(0.25, min(4.0, float(rate or 1.0)))
         self._kick()
+
+    def hold(self):
+        """Пауза: заливка замирает там, где была (раньше ещё полсекунды шла вперёд, а потом отскакивала)."""
+        if self._pos[1]:
+            self._pos = (self._now_ms(), 0.0)
 
     # ── раскладка ── #
 
@@ -459,9 +468,29 @@ class LyricsScrollPanel(QWidget):
     # ── позиция / активная строка / точки ── #
 
     def _now_ms(self) -> int:
+        """Показываемое время. Позиция приходит раз в 0,1 с и чуть дрожит; если каждый раз прыгать к ней, заливка
+        слова дёргается туда-сюда. Поэтому время идёт ровно, малые расхождения догоняет плавно и назад не ходит;
+        больше 0,4 с — это перемотка, туда сразу. (perf_counter: у monotonic в Windows шаг 16 мс.)"""
         ms, t0 = self._pos
-        dt = time.monotonic() - t0
-        return int(ms + min(dt, 0.45) * 1000)        # дольше 0.45 с без новостей — пауза
+        if not t0:
+            return int(ms)
+        now = time.perf_counter()
+        dt = now - t0
+        if dt > 0.45:                                # дольше 0.45 с без новостей — пауза
+            real = ms + 450 * self._rate
+        else:
+            real = ms + dt * 1000 * self._rate
+        shown = self._shown_at
+        if shown is None or now - shown[1] > 1.0 or abs(real - shown[0]) > 400 + (now - shown[1]) * 1000 * self._rate:
+            v = real
+        elif dt > 0.45:
+            v = shown[0]
+        else:
+            step = now - shown[1]
+            v = shown[0] + step * 1000 * self._rate
+            v = max(shown[0], v + (real - v) * (1 - math.exp(-step * 5)))
+        self._shown_at = (v, now)
+        return int(v)
 
     def _set_idx(self, idx):
         if idx != self._active_idx:
@@ -593,7 +622,7 @@ class LyricsScrollPanel(QWidget):
             yc = int(self._dots[0] - self._scroll)
             self.update(QRect(0, yc - int(px * 0.6) - 2, self.width(), int(px * 1.2) + 4))
             busy = True
-        playing = (time.monotonic() - self._pos[1]) < 0.6
+        playing = (time.perf_counter() - self._pos[1]) < 0.6
         if not busy and not playing:
             self._timer.stop()
 
@@ -635,7 +664,7 @@ class LyricsScrollPanel(QWidget):
             if i >= 0 and self._ms[i] >= 0:
                 self._manual_until = float("inf") if self._st.get("manual_scroll") else 0.0
                 self.seek_cb(self._ms[i])
-                self._pos = (self._ms[i], time.monotonic())
+                self._pos, self._shown_at = (self._ms[i], time.perf_counter()), None
                 self._kick()
                 e.accept()
                 return
@@ -711,6 +740,37 @@ class LyricsScrollPanel(QWidget):
             else:
                 p.fillRect(QRect(0, 0, W, H), QColor(30, 30, 32))
 
+    def _edge_line(self, p, W, H, edge, y, h, line):
+        """Строка у верхнего или нижнего края панели: рисуется отдельно и растворяется к самому краю.
+        Затухание строки целиком (по её середине) не спасало длинные строки: они доходили до края яркими,
+        и их срезало посреди букв."""
+        y0, y1 = max(0, int(y)), min(H, int(math.ceil(y + h)))
+        if y1 <= y0:
+            return
+        dpr = self.devicePixelRatioF() or 1.0
+        pm = QPixmap(max(1, int(math.ceil(W * dpr))), max(1, int(math.ceil((y1 - y0) * dpr))))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        q = QPainter(pm)
+        q.setRenderHints(p.renderHints())
+        q.setFont(self._font)
+        q.translate(0, -y0)
+        line(q)
+        q.resetTransform()
+        q.translate(0, -y0)
+        q.setOpacity(1.0)
+        q.setPen(Qt.PenStyle.NoPen)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        for a, b, near in ((0, edge, y0 < edge), (H, H - edge, y1 > H - edge)):
+            if near:
+                g = QLinearGradient(0, a, 0, b)
+                for k in range(9):                              # плавная кривая: у самого края — ничего, дальше мягко
+                    x = k / 8
+                    g.setColorAt(x, QColor(0, 0, 0, int(255 * x * x * (3 - 2 * x))))
+                q.fillRect(QRectF(0, min(a, b), W, edge), g)
+        q.end()
+        p.drawPixmap(0, y0, pm)
+
     def _paint_content(self, p, W, H, part):
         """part: "all" — всё по порядку; "base" — всё, кроме текущей строки и точек; "active" — только они."""
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -740,6 +800,7 @@ class LyricsScrollPanel(QWidget):
         grow = self._grow() if (st or self.liquid) else 1.0
         glow = float(st.get("glow", 0.0))
         shadow = float(st.get("shadow", 0.0))
+        edge_px = min(int(self._font_px() * 1.5), H // 6)
         for i, (y, h) in enumerate(self._layout):
             top = y - off
             if top > H or top + h < 0 or not self._texts[i]:
@@ -757,40 +818,47 @@ class LyricsScrollPanel(QWidget):
                 a *= max(0.0, min(1.0, edge))
             if a <= 0.01:
                 continue
-            c = QColor(act_col if active else dim_col)
-            c.setAlphaF(min(1.0, a))
-            text = self._shown(self._texts[i])
-            if active:
-                # текущая строка чуть крупнее — масштаб от точки выравнивания строки
-                p.save()
-                k = min(1.0, (a - 0.4) / 0.6) if a > 0.4 else 0.0
-                sc = 1.0 if st.get("phantom") else 1.0 + (0.035 + (grow - 1.0)) * k   # Phantom — без роста
-                ax = {Qt.AlignmentFlag.AlignLeft: m, Qt.AlignmentFlag.AlignRight: m + inner}.get(
-                    align, m + inner / 2)
-                p.translate(ax, top + h / 2)
-                p.scale(sc, sc)
-                p.translate(-ax, -(top + h / 2))
-                rect = QRect(m, int(top), inner, h + 4)
-                plain = not (getattr(self, '_translation_below', False) and '\n' in text)
-                if st.get("phantom") and st.get("words", True) and self._ms[i] >= 0 and plain:
-                    self._draw_words_ph(p, rect, text, c, dim_col, i, a)
-                elif self.liquid and self._ms[i] >= 0 and plain:
-                    self._draw_liquid(p, rect, text, c, dim_col, i, a)
+            def line(p, i=i, top=top, h=h, a=a, active=active):
+                c = QColor(act_col if active else dim_col)
+                c.setAlphaF(min(1.0, a))
+                text = self._shown(self._texts[i])
+                if active:
+                    # текущая строка чуть крупнее — масштаб от точки выравнивания строки
+                    p.save()
+                    k = min(1.0, (a - 0.4) / 0.6) if a > 0.4 else 0.0
+                    sc = 1.0 if st.get("phantom") else 1.0 + (0.035 + (grow - 1.0)) * k   # Phantom — без роста
+                    ax = {Qt.AlignmentFlag.AlignLeft: m, Qt.AlignmentFlag.AlignRight: m + inner}.get(
+                        align, m + inner / 2)
+                    p.translate(ax, top + h / 2)
+                    p.scale(sc, sc)
+                    p.translate(-ax, -(top + h / 2))
+                    rect = QRect(m, int(top), inner, h + 4)
+                    plain = not (getattr(self, '_translation_below', False) and '\n' in text)
+                    if st.get("phantom") and st.get("words", True) and self._ms[i] >= 0 and plain:
+                        self._draw_words_ph(p, rect, text, c, dim_col, i, a)
+                    elif self.liquid and self._ms[i] >= 0 and plain:
+                        self._draw_liquid(p, rect, text, c, dim_col, i, a)
+                    else:
+                        self._draw_line(p, rect, flags, text, c, glow * k, shadow, i)
+                    p.restore()
+                elif st.get("phantom") and st.get("blur_inactive", True) and self._timed and \
+                        not (getattr(self, '_translation_below', False) and '\n' in text):
+                    # Phantom: неактивные строки размыты — тем сильнее, чем дальше от текущей. Размытая строка —
+                    # готовая картинка из кэша: в кадре только drawImage с прозрачностью
+                    d = abs(i - self._active_idx) if self._active_idx >= 0 else 3
+                    img, pad = self._ph_line(text, inner, h + 4, flags, c, min(7.0, 1.2 + 1.3 * d))
+                    p.save()
+                    p.setOpacity(c.alphaF())
+                    p.drawImage(QPointF(m - pad, top - pad), img)
+                    p.restore()
                 else:
-                    self._draw_line(p, rect, flags, text, c, glow * k, shadow, i)
-                p.restore()
-            elif st.get("phantom") and st.get("blur_inactive", True) and self._timed and \
-                    not (getattr(self, '_translation_below', False) and '\n' in text):
-                # Phantom: неактивные строки размыты — тем сильнее, чем дальше от текущей. Размытая строка —
-                # готовая картинка из кэша: в кадре только drawImage с прозрачностью
-                d = abs(i - self._active_idx) if self._active_idx >= 0 else 3
-                img, pad = self._ph_line(text, inner, h + 4, flags, c, min(7.0, 1.2 + 1.3 * d))
-                p.save()
-                p.setOpacity(c.alphaF())
-                p.drawImage(QPointF(m - pad, top - pad), img)
-                p.restore()
+                    self._draw_line(p, QRect(m, int(top), inner, h + 4), flags, text, c, 0.0, shadow, -1)
+
+            pad = int(self._font_px() * 0.45) + 14               # размытие, ореол и подросшие буквы — за рамкой строки
+            if edge_px > 0 and (top - pad < edge_px or top + h + pad > H - edge_px):
+                self._edge_line(p, W, H, edge_px, top - pad, h + 2 * pad, line)
             else:
-                self._draw_line(p, QRect(m, int(top), inner, h + 4), flags, text, c, 0.0, shadow, -1)
+                line(p)
 
         # точки ожидания (проигрыш)
         if part != "base" and self._dots_a > 0.01 and self._dots is not None:
@@ -823,6 +891,10 @@ class LyricsScrollPanel(QWidget):
         """Уточнённые по звуку тайминги слов (word_sync.refine) — для того же текста."""
         if lines is not getattr(self, "_src_lines", None):
             return
+        a = self._active_idx                                   # строка, которую поют сейчас, дозаливается по-старому:
+        if self._est and words and 0 <= a < min(len(words), len(self._est)) and self._est[a]:   # иначе скачок
+            words = list(words)
+            words[a] = self._est[a]
         self._est = words
         self._lq_cache = {}
         self.update()
@@ -1591,10 +1663,10 @@ class LyricsView(QWidget):
                 self._lines = split_plain(text)
         self._text_panel.load(self._lines, timed=self._has_timings)
 
-    def set_position(self, ms: int):
+    def set_position(self, ms: float, rate: float = 1.0):
         if not self._has_timings or not self._lines:
             return
-        self._text_panel.set_pos_ms(ms)
+        self._text_panel.set_pos_ms(ms, rate)
 
     def set_seek_callback(self, cb):
         """cb(ms) — перемотка по клику на строку текста."""

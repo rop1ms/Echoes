@@ -286,7 +286,7 @@ class _Transition(QWidget):
             except (TypeError,RuntimeError):pass
         if self.frame_timer is not None:self.frame_timer.stop()
         if self._gl is not None:
-            try:self._gl.widget.hide()
+            try:self._gl.widget.hide();self._gl.release()  # снимки страниц в видеопамяти до следующего перехода не нужны
             except RuntimeError:pass
         self.hide();self.old=self.new=QPixmap();self.deleteLater()
 
@@ -768,6 +768,8 @@ def animate_state(win, target: str):
             if hasattr(ghost, "frame_timer"):
                 ghost.frame_timer.stop()
             ghost.hide()
+            ghost.bg = None                                    # три снимка по 8 МБ — сразу, а не со сборкой мусора
+            ghost.old = ghost.new = QPixmap()
             ghost.deleteLater()
         except RuntimeError:
             pass
@@ -845,7 +847,11 @@ def _install_menu_fade():
 
     def exec_(self, *a, **k):
         fade(self)
-        return orig_exec(self, *a, **k)
+        try:
+            return orig_exec(self, *a, **k)
+        finally:
+            import ui_reaper
+            ui_reaper.dispose_later(self)                  # меню «на один раз» не копятся в окне
 
     def popup(self, *a, **k):
         fade(self)

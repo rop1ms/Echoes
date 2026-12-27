@@ -33,6 +33,7 @@ PH_DEFAULTS = {
     "blur": 28, "bg_intensity": .6, "bg_animation": True, "card_opacity": .72, "ui_scale": 1.0, "effects": True,
     "cover_treatment": "original", "motion": "system", "cover_video": "off", "cover_video_path": "",
     "bg_image": "", "bg_brightness": 1.0,
+    "wave_glow": "acid",                                   # свечение «Моей волны»: acid | cover | mono
     "bg_cover": False, "bg_flow": True,                    # фон — обложка трека; перетекание её цветов
     "cover_style": "info", "cover_rules": [],              # вид карточки обложки; свои обложки (ph_cover)
     "lyrics_scale": 1.0, "lyrics_blur": True, "lyrics_words": True, "lyrics_autoscroll": True,
@@ -149,8 +150,8 @@ class PhTrackDelegate(QStyledItemDelegate):
         p.setFont(f1)
         p.setPen(ph.qcolor(ph.TEXT_PRIMARY))
         fm = QFontMetrics(f1)
-        p.drawText(QRect(tx, r.top() + ph.px(10), tw, ph.px(20)), Qt.AlignmentFlag.AlignVCenter,
-                   fm.elidedText(title, Qt.TextElideMode.ElideRight, tw))
+        import flac_badge
+        flac_badge.title(p, QRect(tx, r.top() + ph.px(10), tw, ph.px(20)), title, flac_badge.is_flac(t))
         f2 = ph.font(ph.TEXT_XS, 500)
         p.setFont(f2)
         p.setPen(ph.qcolor(ph.TEXT_TERTIARY))
@@ -229,6 +230,26 @@ SORTS = (("added", "Дата добавления"), ("title", "Название
          ("duration", "Длительность"), ("plays", "Часто слушаю"))
 
 
+def order_rows(rows: list, key: str, desc: bool, hist: dict) -> None:
+    """Порядок «Библиотеки» (rows — {"t": трек}, на месте). Им же упорядочен список треков в «Плеере»."""
+    if key == "added":
+        if desc:
+            rows.reverse()
+        return
+    from yamusic_theme import sanitize_title
+    kf = {"title": lambda r: sanitize_title(r["t"].get("title", "") or "").casefold(),
+          "artist": lambda r: str(r["t"].get("artist") or "").casefold(),
+          "album": lambda r: str(r["t"].get("album") or "").casefold(),
+          "duration": lambda r: float(r["t"].get("duration") or 0),
+          "plays": lambda r: int(hist.get(str(r["t"].get("path", "")), {}).get("count", 0))}[key]
+    rows.sort(key=kf, reverse=desc if key in ("duration", "plays") else not desc)
+
+
+def saved_order(win) -> tuple[str, bool]:
+    st = win.settings.get("ph_lib") or {}
+    return st.get("sort", "added") if st.get("sort") in dict(SORTS) else "added", bool(st.get("desc", True))
+
+
 class PhLibraryPanel(QWidget):
     """Библиотека Phantom: Треки · Плейлисты · Папки."""
 
@@ -239,8 +260,7 @@ class PhLibraryPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         st = self.win.settings.get("ph_lib") or {}
         self.filter = st.get("filter", "all") if st.get("filter") in ("all", "fav", "recent", "missing") else "all"
-        self.sort = st.get("sort", "added") if st.get("sort") in dict(SORTS) else "added"
-        self.desc = bool(st.get("desc", True))
+        self.sort, self.desc = saved_order(self.win)
         self.folder = None
         self._missing: set | None = None
         self._sig = None
@@ -360,6 +380,12 @@ class PhLibraryPanel(QWidget):
         self._sig = None
 
     def refresh_on_open(self):
+        if (self.sort, self.desc) != saved_order(self.win):           # порядок сменили в разделе «Плеер»
+            self.sort, self.desc = saved_order(self.win)
+            self.sort_box.blockSignals(True)
+            self.sort_box.setCurrentIndex([k for k, _ in SORTS].index(self.sort))
+            self.sort_box.blockSignals(False)
+            self._sync_order_icon()
         # Playback counts and the favourites list can change without a library edit.
         self.refresh(force=self.filter in ("fav", "recent") or self.sort == "plays")
 
@@ -388,18 +414,8 @@ class PhLibraryPanel(QWidget):
         if self.filter == "recent" and key == "added":
             rows.sort(key=lambda r: (hist.get(str(r["t"].get("path", "")), {}).get("last", ""),
                                      hist.get(str(r["t"].get("path", "")), {}).get("count", 0)), reverse=True)
-        elif key == "added":
-            if self.desc:
-                rows.reverse()
         else:
-            from yamusic_theme import sanitize_title
-            kf = {"title": lambda r: sanitize_title(r["t"].get("title", "") or "").casefold(),
-                  "artist": lambda r: str(r["t"].get("artist") or "").casefold(),
-                  "album": lambda r: str(r["t"].get("album") or "").casefold(),
-                  "duration": lambda r: float(r["t"].get("duration") or 0),
-                  "plays": lambda r: int(hist.get(str(r["t"].get("path", "")), {}).get("count", 0))}[key]
-            desc = self.desc if key in ("duration", "plays") else not self.desc
-            rows.sort(key=kf, reverse=desc)
+            order_rows(rows, key, self.desc, hist)
         self.list.set_rows(rows)
         n = self.list.model_.rowCount()
         self.count.setText(f"{n} треков" if n != 1 else "1 трек")
@@ -706,6 +722,7 @@ class PhQueuePanel(QWidget):
         self.list.clear()
         for n, (t, src) in enumerate(ent):
             it = QListWidgetItem(sanitize_title(t.get("title", "") or "Без названия"))
+            it.setData(__import__("flac_badge").FLAC_ROLE, __import__("flac_badge").is_flac(t))
             it.setData(Qt.ItemDataRole.UserRole, (n + 1, t.get("artist") or "", float(t.get("duration") or 0),
                                                   src))
             self.list.addItem(it)
@@ -769,9 +786,9 @@ class _QueueDelegate(QStyledItemDelegate):
         f1 = ph.font(ph.TEXT_MD, 600)
         p.setFont(f1)
         p.setPen(ph.qcolor(ph.TEXT_PRIMARY))
-        p.drawText(QRect(tx, r.top() + ph.px(8), tw, ph.px(20)), Qt.AlignmentFlag.AlignVCenter,
-                   QFontMetrics(f1).elidedText(str(idx.data(Qt.ItemDataRole.DisplayRole) or ""),
-                                               Qt.TextElideMode.ElideRight, tw))
+        import flac_badge
+        flac_badge.title(p, QRect(tx, r.top() + ph.px(8), tw, ph.px(20)),
+                         str(idx.data(Qt.ItemDataRole.DisplayRole) or ""), bool(idx.data(flac_badge.FLAC_ROLE)))
         f2 = ph.font(ph.TEXT_XS, 500)
         p.setFont(f2)
         p.setPen(ph.qcolor(ph.TEXT_TERTIARY))
@@ -1074,6 +1091,13 @@ def settings_cards(lay) -> list:
     c.v.addWidget(_Slider("Размытие под панелями", 0, 40, s["blur"], lambda x: f"{int(x)} px",
                           lambda x: put(blur=int(x))))
     c.v.addWidget(_switch("Визуальные эффекты (тени, зерно)", s["effects"], lambda on: put(effects=on)))
+
+    def glow(mode):
+        put(wave_glow=mode)
+        import ya_wave
+        ya_wave.set_glow(mode)
+    c.v.addWidget(_segment("Свечение «Моей волны»", [("acid", "Кислота"), ("cover", "Цвет обложки"), ("mono", "Белое")],
+                           s["wave_glow"], glow))
 
     def pick_bg():
         f, _ = QFileDialog.getOpenFileName(c, "Фон приложения", "", "Изображения (*.jpg *.jpeg *.png *.webp *.bmp)")

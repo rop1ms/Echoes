@@ -250,6 +250,25 @@ def start_native() -> bool:
         return False
 
 
+def game_in_front() -> bool:
+    """На переднем плане игра: заставку не показываем, окно плеера её не закрывает."""
+    try:
+        import game_mode
+        info = game_mode.foreground()
+        return bool(info and game_mode.is_game(*info))
+    except Exception as e:                                     # noqa: BLE001
+        print("[intro] game:", e)
+        return False
+
+
+def cancel():
+    try:
+        import native_ui
+        native_ui._lib.eui_intro_cancel()
+    except Exception as e:                                     # noqa: BLE001
+        print("[intro] cancel:", e)
+
+
 def follow(win):
     """Окно плеера показано — заставка встаёт ровно поверх него; под ней сцена Phantom ждёт сборки."""
     try:

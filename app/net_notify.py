@@ -27,12 +27,13 @@ KINDS = (
     ("room", "Комнаты друзей", "друг открыл «Слушать вместе»"),
     ("update", "Обновления ECHOES", "друг прислал новую версию плеера"),
     ("release", "Новые релизы подписок", "альбомы, синглы и EP исполнителей из «Подписок»"),
+    ("handoff", "Продолжить с другого устройства", "музыка, которую вы слушали на своём телефоне или втором ПК"),
     ("info", "Прочие события сети", "служебные сообщения, пока плеер свёрнут"),
 )
 KIND_LABEL = {"message": "Сообщение", "request": "Друзья", "post": "Новый пост", "comment": "Ответ",
-              "online": "В сети", "room": "Слушать вместе", "update": "Обновление", "release": "Новый релиз", "info": "Echoes.NET"}
+              "online": "В сети", "room": "Слушать вместе", "update": "Обновление", "release": "Новый релиз", "handoff": "Своё устройство", "info": "Echoes.NET"}
 KIND_ICON = {"message": "chat", "request": "users", "post": "note", "comment": "chat", "online": "user",
-             "room": "wave", "update": "download", "release": "note", "info": "settings"}
+             "room": "wave", "update": "download", "release": "note", "handoff": "wave", "info": "settings"}
 POSITIONS = (("br", "Справа внизу"), ("tr", "Справа вверху"), ("bl", "Слева внизу"), ("tl", "Слева вверху"))
 DEFAULTS = {"enabled": True, "sound": True, "volume": 70, "sound_file": "", "pos": "br", "duration": 6,
             "background_only": False, "preview": True, "dnd": False, "style": "echoes", "max": 4,

@@ -454,6 +454,12 @@ class PlaylistDetailView(QWidget):
         act_play = menu.addAction("Играть")
         act_tags = menu.addAction("Теги, обложка и текст…")
         act_reveal = menu.addAction("Показать в проводнике")
+        win = self.window()
+        if len(self.track_list.selectedItems()) == 1 and hasattr(win, "_all_track_dicts"):
+            import track_trim
+            known = win._all_track_dicts(self.track_list.selectedItems()[0].data(Qt.ItemDataRole.UserRole))
+            if known:
+                track_trim.actions(win, menu, known[0])
         menu.addSeparator()
         act_up = menu.addAction("Выше")
         act_down = menu.addAction("Ниже")

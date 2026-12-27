@@ -311,8 +311,9 @@ class OnlineTrackRow(QWidget):
         p.setFont(f)
         now = self._is_now_playing()
         p.setPen(QColor(Y.YELLOW) if self.state == "done" or now else QColor(255, 255, 255))
-        p.drawText(QRect(tx, 9, tw, 20), Qt.AlignmentFlag.AlignVCenter,
-                   QFontMetrics(f).elidedText(self.t.get("title", ""), Qt.TextElideMode.ElideRight, tw))
+        import flac_badge
+        flac_badge.title(p, QRect(tx, 9, tw, 20), self.t.get("title", ""), flac_badge.is_flac(
+            {"path": self._local} if self.state == "done" and self._local else self.t))
         # значок источника + исполнитель
         src = self.t.get("source", "ytm")
         f2 = Y.ya_font(12)
@@ -632,8 +633,8 @@ def unreleased_sc(artist, ytm_bid=None, disco=None) -> list:
         return []
     known = []
     if ytm_bid:
-        known += [t.get("title", "") for t in online_search.ytm_all_songs(ytm_bid)]
-        d = disco or online_search.ytm_discography(ytm_bid)
+        known += [t.get("title", "") for t in online_search.ytm_all_songs(ytm_bid, name=artist)]
+        d = disco or online_search.ytm_discography(ytm_bid, name=artist)
         known += [r.get("title", "") for r in (d.get("albums") or []) + (d.get("singles") or [])]
     import re as _re
 
@@ -709,7 +710,7 @@ class DiscographyBlock(QWidget):
                 import online_search
                 bid = bid or online_search.ytm_artist_id(artist)
                 if bid:
-                    d = online_search.ytm_discography(bid)
+                    d = online_search.ytm_discography(bid, name=artist)
             except Exception as e:                     # noqa: BLE001
                 print("[discography]", e)
             try:
@@ -869,7 +870,11 @@ class ReleasePage(Y.Page):
             try:
                 import online_search
                 if rel.get("sc_id"):                   # альбом/EP с SoundCloud
-                    d = online_search.sc_album(rel["sc_id"])
+                    d = online_search.sc_album(rel["sc_id"]) or {}
+                    if not d.get("tracks"):            # на SoundCloud одни отрывки — тот же альбом с YouTube Music
+                        d = online_search.album_tracks(artist, rel.get("title", "")) or d
+                        for i, t in enumerate(d.get("tracks", [])):
+                            t.setdefault("num", i + 1)
                 elif rel.get("sc_track"):              # отдельный трек SoundCloud
                     d = {"title": rel.get("title", ""), "year": rel.get("year", ""), "type": "Трек",
                          "tracks": [dict(rel["sc_track"], num=1)]}
@@ -905,8 +910,8 @@ class ReleasePage(Y.Page):
                 if sc_uid is None:
                     bid = bid or online_search.ytm_artist_id(artist)
                     if bid:
-                        tracks = online_search.ytm_all_songs(bid)
-                        disco = online_search.ytm_discography(bid)
+                        tracks = online_search.ytm_all_songs(bid, name=artist)
+                        disco = online_search.ytm_discography(bid, name=artist)
             except Exception as e:                     # noqa: BLE001
                 print("[all tracks]", e)
             if not tracks:                             # нет на YouTube Music — все треки с SoundCloud

@@ -365,8 +365,13 @@ class Layer(QWidget):
         except RuntimeError:
             pass
         self.hide()
+        # Снимок окна (1920×1040 — 8 МБ) отпустить сейчас: на закрытый слой ещё ссылается диалог (он — ребёнок
+        # окна и живёт до выхода), и раньше каждый вопрос или ввод названия навсегда оставлял в памяти 8 МБ.
+        self._backdrop = None
+        self._orphan.stop()
         self.deleteLater()
-        self.closed_cb()
+        cb, self.closed_cb = self.closed_cb, lambda: None
+        cb()
 
     def closed_cb(self):
         pass
@@ -402,12 +407,16 @@ def _exec_inapp(self):
     loop = QEventLoop()
     L = Layer(win, self, self.windowTitle(), modal=True)
     L.closed_cb = loop.quit
-    self.finished.connect(lambda *_: QTimer.singleShot(0, L._finish))     # после выхода из done()
+    link = self.finished.connect(lambda *_: QTimer.singleShot(0, L._finish))     # после выхода из done()
     loop.exec()
     try:
-        return QDialog.result(self)                        # метод Qt: у некоторых диалогов поле result — их ответ
-    except RuntimeError:                                   # диалог сам удалился по закрытию (finished → deleteLater)
+        res = QDialog.result(self)                         # метод Qt: у некоторых диалогов поле result — их ответ
+        self.finished.disconnect(link)                     # диалог больше не держит закрытый слой
+    except (RuntimeError, TypeError):                      # диалог сам удалился по закрытию (finished → deleteLater)
         return 0
+    import ui_reaper
+    ui_reaper.dispose_later(self)
+    return res
 
 
 # ── вопросы и ввод текста ── #
@@ -457,7 +466,9 @@ def _get_text(parent=None, title="", label="", echo=QLineEdit.EchoMode.Normal, t
     edit.returnPressed.connect(lambda: (clicked.__setitem__("v", "ok"), dlg.done(1)))
     edit.setFocus()
     res = dlg.exec()
-    return edit.text(), bool(res) and clicked["v"] == "ok"
+    out = edit.text(), bool(res) and clicked["v"] == "ok"
+    dlg.deleteLater()                                      # свой диалог на один раз — не копить в окне
+    return out
 
 
 _SB = QMessageBox.StandardButton
@@ -485,6 +496,7 @@ def _message(kind, parent, title, text, buttons=None, default=None):
     spec = tuple((_BTN_TEXT.get(b, "OK"), b, b in _AFFIRM and b == dflt, b == dflt) for b in btns)
     dlg, clicked = _prompt_dialog(win, title, text, buttons=spec)
     dlg.exec()
+    dlg.deleteLater()
     if clicked["v"] is not None:
         return clicked["v"]
     for b in (_SB.Cancel, _SB.No, _SB.Close, _SB.Ok):          # закрыли «×» / Esc

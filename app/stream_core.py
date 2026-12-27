@@ -105,6 +105,57 @@ def _is_preview(direct: str, info: dict) -> bool:
     return 0 < d <= 31 and "soundcloud" in (info.get("webpage_url") or info.get("original_url") or "")
 
 
+KIND_TEXT = {"net": "нет связи с сервисом", "find": "такого трека в сети не нашлось",
+             "age": "трек закрыт возрастным ограничением", "gone": "трек удалён или закрыт для нас",
+             "busy": "сервис временно не отвечает плееру", "preview": "доступен только отрывок", "other": "сервис не отдал звук"}
+TRY_OTHERS = 3                                         # запасных страниц за одно включение
+OTHERS_S = 14.0                                        # и не дольше стольких секунд
+BAD_S = 6 * 3600                                       # не игравшую страницу не предлагать столько
+
+
+class StreamError(RuntimeError):
+    """Почему онлайн-трек не включился: kind — ключ KIND_TEXT, str() — фраза для человека."""
+
+    def __init__(self, kind: str, detail: str = ""):
+        super().__init__(KIND_TEXT.get(kind, KIND_TEXT["other"]))
+        self.kind, self.detail = kind, detail
+
+
+def error_kind(e) -> str:
+    if isinstance(e, StreamError):
+        return e.kind
+    s = f"{type(e).__name__} {e}".lower()
+    if any(x in s for x in ("getaddrinfo", "timed out", "timeout", "connectionerror", "max retries", "failed to resolve",
+                            "connection aborted", "connection reset", "unreachable", "newconnectionerror")):
+        return "net"
+    if "not a bot" in s or "429" in s or "too many requests" in s:
+        return "busy"                                      # отказ не из-за трека: страницу плохой не считаем
+    if "confirm your age" in s or "age-restricted" in s or "inappropriate" in s:
+        return "age"
+    if any(x in s for x in ("unavailable", "private", "removed", "not available", "404", "403", "drm", "copyright",
+                            "terminated", "members-only")):
+        return "gone"
+    return "other"
+
+
+_LOG_LOCK = threading.Lock()
+
+
+def journal(**row):
+    """~/Echoes/stream_log.jsonl — как включались онлайн-треки: сколько ждали, откуда, почему не вышло.
+    Только на этом компьютере; больше 300 КБ — остаётся свежая половина."""
+    try:
+        f = CACHE_FILE.with_name("stream_log.jsonl")
+        with _LOG_LOCK:
+            if f.exists() and f.stat().st_size > 300_000:
+                rows = f.read_text("utf-8", "replace").splitlines()
+                f.write_text("\n".join(rows[len(rows) // 2:]) + "\n", "utf-8")
+            with f.open("a", encoding="utf-8") as out:
+                out.write(json.dumps(dict(t=time.strftime("%Y-%m-%d %H:%M:%S"), **row), ensure_ascii=False) + "\n")
+    except Exception as e:                                 # noqa: BLE001
+        print("[stream] log:", e)
+
+
 class StreamResolver:
     """Ссылки на аудиопотоки: кэш + фоновые потоки + «приготовить заранее»."""
 
@@ -119,6 +170,7 @@ class StreamResolver:
         self.urgent = ThreadPoolExecutor(max_workers=4, thread_name_prefix="stream-play")
         self.errors = {}                                   # путь → (время, текст)
         self.pages = {}                                    # путь «find:…» → найденная страница (без срока)
+        self.bad = {}                                      # страница → когда не сыграла (другую версию ищем без неё)
         self._hint = None                                  # последняя подсказка (наведение мыши)
         self._hint_ev = threading.Event()
         self._hint_thread = None
@@ -345,14 +397,21 @@ class StreamResolver:
 
     def _work(self, track, head=True):
         path = str(track.get("path", ""))
+        t0 = time.monotonic()
         try:
             res = self._resolve_now(track)
             ok = True
         except Exception as e:                             # noqa: BLE001
-            res, ok = str(e) or e.__class__.__name__, False
+            kind = error_kind(e)
+            res, ok = KIND_TEXT.get(kind, str(e)), False
             with self.lock:
                 self.errors[path] = (time.time(), res)
-            print("[stream]", path[:90], "→", res)
+            print("[stream]", path[:90], "→", kind, str(getattr(e, "detail", "") or e)[:200])
+            journal(ok=False, now=not head, s=round(time.monotonic() - t0, 1), kind=kind, track=self._name(track))
+        else:
+            journal(ok=True, now=not head, s=round(time.monotonic() - t0, 1), alt=res.get("alt", 0),
+                    src="sc" if "soundcloud.com" in res.get("page", "") else "yt", match=res.get("match"),
+                    track=self._name(track))
         with self.lock:
             if ok:
                 self.cache[path] = res
@@ -399,40 +458,60 @@ class StreamResolver:
 
     def _resolve_now(self, track) -> dict:
         path = str(track.get("path", ""))
-        page, match, found = track.get("url") or "", track.get("match"), None
-        remembered = False
-        if path.startswith(FIND) or not page:
-            with self.lock:
-                hit = self.pages.get(path)
-            if hit:                                        # уже искали — страница известна, поиск не нужен
-                page, match, found, remembered = hit["page"], hit.get("match"), hit.get("found"), True
-            else:
-                a, t, d = (path[len(FIND):].split(_SEP) + ["", "", "0"])[:3] if path.startswith(FIND) else \
-                    (track.get("artist", ""), track.get("title", ""), track.get("duration", 0))
-                found = self._find(a, t, float(d or 0))
-                page, match = found["url"], match_percent(found.get("score"))
+        page, match, found, user, alt = track.get("url") or "", track.get("match"), None, False, 0
+        a, t, d = self._want(track)
+        with self.lock:
+            hit = self.pages.get(path)
+        if hit and (path.startswith(FIND) or not page or hit.get("swap")):   # страница уже известна — без поиска
+            page, match, found, user = hit["page"], hit.get("match"), hit.get("found"), bool(hit.get("user"))
+        elif path.startswith(FIND):
+            page = ""
+        direct, info, err, tried = None, {}, None, set()
         try:
+            if page and not user and self._is_bad(page):
+                raise StreamError("gone", "страница недавно не сыграла")
+            if not page:
+                found = self._find(a, t, d)
+                page, match = found["url"], match_percent(found.get("score"))
+            tried.add(page)
             direct, info = self._direct(page)
-        except Exception:                                  # noqa: BLE001
-            if not remembered:
+            if direct is None:
+                raise StreamError("preview")
+        except Exception as e:                             # noqa: BLE001
+            if error_kind(e) == "net":                     # связи нет — другие страницы не помогут
                 raise
-            with self.lock:                                # запомненная страница пропала — найти заново
-                self.pages.pop(path, None)
-            return self._resolve_now(track)
-        if found or path.startswith(FIND):
-            with self.lock:
-                self.pages[path] = {"page": page, "match": match,
-                                    "found": {k: (found or {}).get(k) for k in
-                                              ("title", "artist", "album", "thumb_url", "duration", "source")}}
-        if direct is None and "soundcloud.com" in page:    # превью/закрытый трек SoundCloud — ищем на YouTube
-            found = self._find(track.get("artist", ""), track.get("title", ""), float(track.get("duration") or 0),
-                               prefer=("ytm",))
+            err = e
+            if error_kind(e) not in ("busy", "other") and not self._is_bad(page):
+                self._mark_bad(page)
+        if err is not None and hit and page == hit["page"] and not user:   # запомненная страница пропала — найти заново
+            try:
+                again = self._find(a, t, d)
+                if again["url"] not in tried and not self._is_bad(again["url"]):
+                    tried.add(again["url"])
+                    direct, info = self._direct(again["url"])
+                    if direct:
+                        found, err, page, match = again, None, again["url"], match_percent(again.get("score"))
+            except Exception as e:                         # noqa: BLE001
+                if error_kind(e) == "net":
+                    raise
+        if err is not None:                                # не нашёлся, удалён, 18+, отрывок — берём другую страницу
+            direct, info, found, alt = self._other(a, t, d, tried, err)
             page, match = found["url"], match_percent(found.get("score"))
-            direct, info = self._direct(page)
-        if direct is None:
-            raise RuntimeError("поток недоступен")
-        out = {"url": direct, "exp": _expiry(direct), "page": page, "match": match,
-               "duration": float(info.get("duration") or 0)}
+        if found or path.startswith(FIND):
+            keep = {"page": page, "match": match,
+                    "found": {k: (found or {}).get(k) for k in ("title", "artist", "album", "thumb_url", "duration",
+                                                                "source")}}
+            if alt or (hit or {}).get("swap"):
+                keep["swap"] = 1                           # вместо страницы из самого трека
+            if user and not alt:
+                keep["user"] = 1
+            with self.lock:
+                self.pages[path] = keep
+            if alt:
+                self.heads.drop(path)                      # сохранённое начало — от прежней записи
+        out = {"alt": alt, "url": direct, "exp": _expiry(direct), "page": page, "match": match,
+               "duration": float(info.get("duration") or 0),
+               "codec": str(info.get("acodec") or "")}
         if found:
             out["found"] = {k: found.get(k) for k in ("title", "artist", "album", "thumb_url", "duration", "source")}
             if not out["found"].get("thumb_url"):
@@ -448,12 +527,111 @@ class StreamResolver:
                 pass
         return out
 
+    # ── запасные страницы ──
+    @staticmethod
+    def _want(track) -> tuple:
+        """(исполнитель, название, длина) — что ищем."""
+        path = str(track.get("path", ""))
+        a, t, d = (path[len(FIND):].split(_SEP) + ["", "", "0"])[:3] if path.startswith(FIND) else \
+            (track.get("artist", ""), track.get("title", ""), track.get("duration", 0))
+        try:
+            d = float(d or 0)
+        except (TypeError, ValueError):
+            d = 0.0
+        return a or "", t or "", d
+
+    def _name(self, track) -> str:
+        a, t, _d = self._want(track)
+        return f"{a} — {t}"[:120]
+
+    def _is_bad(self, page) -> bool:
+        with self.lock:
+            return time.time() - self.bad.get(page, 0) < BAD_S
+
+    def _mark_bad(self, page):
+        if page:
+            with self.lock:
+                self.bad[page] = time.time()
+                while len(self.bad) > 400:
+                    self.bad.pop(next(iter(self.bad)))
+
+    def _other(self, artist, title, dur, tried, err):
+        """Та же песня с другой страницы: (ссылка, сведения, найденное, какая по счёту). Не вышло — исходная ошибка."""
+        if not title.strip():
+            raise err
+        import online_search
+        end, n = time.monotonic() + OTHERS_S, 0
+        for allow_sc in ((None,) if error_kind(err) == "busy" else (True, None)):                      # сначала YouTube (SoundCloud — если там пусто), потом SoundCloud
+            try:
+                if allow_sc:
+                    cands = online_search.find_candidates(title, artist, dur, limit=6)
+                else:
+                    best = online_search.find_best(title, artist, dur, prefer=("sc",))
+                    cands = [best] if best else []
+            except Exception as e:                         # noqa: BLE001
+                print("[stream] other:", type(e).__name__)
+                cands = []
+            for c in cands:
+                url = c.get("url") or ""
+                if not url or url in tried or self._is_bad(url) or float(c.get("score") or 0) < MIN_MATCH:
+                    continue
+                if n >= TRY_OTHERS or time.monotonic() > end:
+                    raise err
+                tried.add(url)
+                n += 1
+                try:
+                    direct, info = self._direct(url)
+                except Exception as e:                     # noqa: BLE001
+                    if error_kind(e) == "net":
+                        raise
+                    direct = None
+                    if error_kind(e) in ("busy", "other"):
+                        continue
+                if direct:
+                    return direct, info, c, n
+                self._mark_bad(url)
+        raise err
+
+    def page_failed(self, path: str):
+        """Свежая ссылка с этой страницы не играет — в следующий раз взять другую страницу."""
+        path = str(path)
+        with self.lock:
+            page = (self.cache.get(path) or {}).get("page") or (self.pages.get(path) or {}).get("page") or \
+                (path[len(PREFIX):] if not path.startswith(FIND) else "")
+            hit = self.pages.get(path)
+            if hit:
+                hit.pop("user", None)
+        self._mark_bad(page)
+        self.heads.drop(path)
+        self.forget(path)
+        journal(ok=False, now=True, kind="play", page=page)
+
+    def choose(self, path: str, cand: dict | None):
+        """Человек сам выбрал запись для этого трека (None — снова выбирать автоматически)."""
+        path = str(path)
+        with self.lock:
+            if cand is None:
+                self.pages.pop(path, None)
+            else:
+                self.pages[path] = {"page": cand["url"], "match": match_percent(cand.get("score")), "swap": 1, "user": 1,
+                                    "found": {k: cand.get(k) for k in ("title", "artist", "album", "thumb_url",
+                                                                       "duration", "source")}}
+                self.bad.pop(cand["url"], None)
+            self.errors.pop(path, None)
+        self.heads.drop(path)
+        self.forget(path)
+        self._save(force=True)
+
+    def chosen(self, path: str) -> dict:
+        with self.lock:
+            return dict(self.pages.get(str(path)) or {})
+
     @staticmethod
     def _find(artist, title, duration, prefer=("ytm", "sc")) -> dict:
         import online_search
         best = online_search.find_best(title, artist, duration, prefer=prefer)
         if not best or float(best.get("score") or 0) < MIN_MATCH:
-            raise RuntimeError(f"не нашёлся: {artist} — {title}")
+            raise StreamError("find", f"{artist} — {title}")
         return best
 
     @staticmethod

@@ -43,18 +43,12 @@ from pathlib import Path
 
 import numpy as np
 
-_MEDIAN = []
 
 
 def _median_filter():
-    """scipy.ndimage грузится, только когда реально слушаем новый трек (не при каждом запуске плеера)."""
-    if not _MEDIAN:
-        try:
-            from scipy.ndimage import median_filter as mf
-        except Exception:                            # noqa: BLE001
-            mf = None
-        _MEDIAN.append(mf)
-    return _MEDIAN[0]
+    from light_dsp import median_filter              # без SciPy: она держала бы ~70 МБ до выхода
+    return median_filter
+
 
 import music_intel as mi
 

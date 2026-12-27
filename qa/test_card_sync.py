@@ -136,10 +136,9 @@ class Sync(Base):
         self.lib[1]["title"] = "Song B (new name)"
         make_mp3(Path(self.lib[2]["path"]), seconds=3)
         plan = cs.make_plan(cs.select_tracks(self.lib, self.pls, {"mode": "all"}), self.dest)
-        self.assertEqual(sorted((n, w) for _t, n, w in plan.copy), [("song (2).mp3", "update"),
-                                                                   ("song.mp3", "update")])
+        self.assertEqual([(n, w) for _t, n, w in plan.copy], [("song (2).mp3", "update")])   # название — только в индекс
         res = cs.sync(plan, cs.known_tracks(self.lib, self.pls), self.pls)
-        self.assertEqual(res["updated"], 2)
+        self.assertEqual(res["updated"], 1)
         self.assertEqual(self.index()["tracks"]["song.mp3"]["t"], "Song B (new name)")
 
     def test_files_from_old_export_script_are_adopted(self):
@@ -334,17 +333,26 @@ class Page(Base):
 
             def _lyrics_cache(self):
                 return cache
-        page = cs.CardSync(Win())
+        from pocket_page import PocketPage
+        page = PocketPage(win=Win())
+        page.build()
         self.assertTrue(wait_for(lambda: page.plan is not None))
-        self.assertIn("докопировать: 3", page.summary.text())
-        self.assertIn("Тексты с таймингами: 0 из 3", page.summary.text())
+        self.assertIn("новых 3", page.status.text())
         self.assertEqual(page.nolyr.text(), "Без текста: 3…")
         self.assertTrue(page.go.isEnabled())
         page.start()
         self.assertTrue(wait_for(lambda: not page._busy and "Готово" in page.status.text(), 60), page.status.text())
-        self.assertTrue(wait_for(lambda: "всё уже на карте" in page.summary.text()))
-        page._set_mode("pick")
-        self.assertTrue(wait_for(lambda: "ничего не выбрано" in page.summary.text()))
+        self.assertTrue(wait_for(lambda: page.plan and not page.plan.copy and "Всё на месте" in page.summary()))
+        n = next(iter(page.look.card))                                 # убрать один трек: уходит и не возвращается
+        page.set_tab("card")
+        page._kill([n], True)
+        self.assertTrue(wait_for(lambda: page.plan and page.plan.remove == [n]))
+        page.start()
+        self.assertTrue(wait_for(lambda: not page._busy and not (self.dest / n).exists(), 60))
+        self.assertTrue(wait_for(lambda: page.plan and not page.plan.copy and not page.plan.remove))
+        self.assertEqual(len(page.look.card), 2)
+        page._set_all(False)
+        self.assertTrue(wait_for(lambda: page.summary() == "Ничего не выбрано."))
         self.assertFalse(page.go.isEnabled())
         page.deleteLater()
 

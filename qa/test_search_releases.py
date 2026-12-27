@@ -90,4 +90,9 @@ chips = [b.text() for b in dlg.findChildren(QPushButton) if b.objectName() == 'Y
 check({'SoundCloud', 'YouTube Music', 'Deezer', 'Apple Music', 'Spotify'} <= set(chips), 'площадки в окне переноса: ' + ', '.join(chips))
 print('FAILED' if fails else 'ALL OK', len(fails))
 win.close()
+import atomic_json
+from PyQt6.QtWidgets import QApplication
+atomic_json.flush(8.0)
+sys.stdout.flush()
+main._dispose_qt(QApplication.instance(), win)              # выход как у приложения: сначала окна Qt, потом Python
 sys.exit(1 if fails else 0)

@@ -109,6 +109,8 @@ class NativeMatrix:
     def configure(self,options):
         from listening_dsp import matrix
         self.target=matrix(options)
+        if self.m.closed:                                      # окно закрылось, а таймер ещё тикнул: микшера уже нет
+            return
         self.m.lib.na_matrix(self.m.handle,self.target.ctypes.data)
 
 

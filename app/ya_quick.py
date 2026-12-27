@@ -326,6 +326,9 @@ def _commands(win) -> list:
             for tab, title in (("friends", "Друзья"), ("feed", "Лента"), ("chats", "Чаты"), ("mods", "Моды")):
                 add(f"Echoes.NET: {title}", "страница",
                     lambda t=tab: (show_main(win), sh.show_page("net"), net.show_tab(t)), "сеть")
+            if net.node.settings.get("my_devices"):
+                add("Продолжить с другого устройства", "музыка", lambda: __import__("net_handoff").get(net).take(),
+                    "телефон второй пк продолжить слушать")
             try:
                 for c in net.node.store.contacts("friend")[:60]:
                     nm = c.get("name") or c["onion"][:8]

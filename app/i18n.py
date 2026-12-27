@@ -81,6 +81,11 @@ def _load(lang):
             _EXACT.setdefault(k, v)
         for k, v in i18n_en_extra.TEMPLATES.items():
             templates.setdefault(k, v)
+        import i18n_en_mix
+        for k, v in i18n_en_mix.EXACT.items():
+            _EXACT.setdefault(k, v)
+        for k, v in i18n_en_mix.TEMPLATES.items():
+            templates.setdefault(k, v)
     except Exception as e:                               # noqa: BLE001
         print("[i18n] extra:", e)
     complete = Path(__file__).with_name('assets') / 'i18n_en_complete.json'

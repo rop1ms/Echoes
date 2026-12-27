@@ -114,7 +114,7 @@ vec2 outflow(vec2 p, float t, float flow) {
 
 vec3 ramp(float m, vec3 c0, vec3 c1, vec3 c2, vec3 c3) {
     // от ядра наружу: светлое ядро → основной цвет → второй → глубокий к краю
-    vec3 core = mix(c0, vec3(1.0), 0.10);
+    vec3 core = mix(c0, uFilCol, 0.10);
     vec3 col = mix(core, c0, smoothstep(0.0, 0.38, m));
     col = mix(col, mix(c0, c1, 0.6), smoothstep(0.30, 0.68, m));
     col = mix(col, c1, smoothstep(0.55, 0.90, m));
@@ -159,7 +159,7 @@ void main() {
     float along2 = smoothstep(0.35, 0.9, 0.5 + 0.5 * n2(vec2(ang * 2.6 + 4.0, m * 0.5), tf * 0.5));
     float rim = exp(-l1 * l1) * 0.30 * along1 + exp(-l2 * l2) * 0.20 * along2 + exp(-l3 * l3) * 0.15 * along2;
     rim += (exp(-l1 * l1 * 0.10) * 0.06) * along1;                       // мягкий ореол контура
-    vec3 rimc = mix(col, vec3(0.85, 0.95, 1.0), 0.40);
+    vec3 rimc = mix(col, vec3(0.85, 0.95, 1.0) * uFilCol, 0.40);
     outc += rimc * rim * (0.9 + uAmt.x * 0.8) * smoothstep(1.7, 0.9, m);
     // лучи как туманность: мягкие размазанные полосы света из центра, больше вбок, уходят за край
     float ra = ang + 0.06 * sin(r * 2.0 - tf * 2.0);
@@ -169,12 +169,12 @@ void main() {
     float side = 0.15 + 0.85 * pow(abs(cos(ang)), 4.0);                // в основном вбок
     float reach = 1.0 + 1.6 * uBurst + 0.3 * kick + 0.2 * energy;
     float rfall = smoothstep(0.30, 0.75, m) * exp(-max(r - 0.6, 0.0) / reach * 0.9);
-    vec3 rayc = mix(mix(c1, c0, 0.4), vec3(0.9, 0.95, 1.0), 0.30);
+    vec3 rayc = mix(mix(c1, c0, 0.4), vec3(0.9, 0.95, 1.0) * uFilCol, 0.30);
     outc += rayc * rays * side * rfall * (0.22 + 0.45 * uAmt.y + 2.0 * uBurst);
     // светлый центр (цветной, без белого пятна)
     float pulse = 1.0 + 0.25 * energy + 0.35 * kick + 0.5 * uBurst;
-    outc += mix(c0, vec3(1.0), 0.30) * exp(-r * r * 1.8) * 0.35 * pulse;
-    outc += mix(c0, vec3(1.0), 0.50) * exp(-r * r * 6.0) * 0.25 * pulse;
+    outc += mix(c0, uFilCol, 0.30) * exp(-r * r * 1.8) * 0.35 * pulse;
+    outc += mix(c0, uFilCol, 0.50) * exp(-r * r * 6.0) * 0.25 * pulse;
     vec3 col2 = outc;
     float edge = exp(-pow(r / (1.9 + 0.6 * uBurst), 4.0));
     for (int k = 0; k < 6; ++k) {                   // кольца на удар баса
@@ -185,7 +185,7 @@ void main() {
     col2 *= edge * (1.0 + 0.4 * uBurst);
     float L = max(col2.r, max(col2.g, col2.b));                     // сжимаем яркость, а не каналы — оттенок
     vec3 fin = col2 * ((1.0 - exp(-L * 2.1)) / max(L, 1e-3));       // остаётся неоново-насыщенным
-    fin = mix(fin, vec3(1.0), clamp(exp(-r * r * 10.0) * 0.55 * pulse, 0.0, 0.8));   // светлое ядро звезды
+    fin = mix(fin, uFilCol, clamp(exp(-r * r * 10.0) * 0.55 * pulse, 0.0, 0.8));   // светлое ядро звезды
     float n = (hash(gl_FragCoord.xy) + hash(gl_FragCoord.yx + 17.0) - 1.0) * uAmt.z;
     gl_FragColor = vec4(clamp(fin + n, 0.0, 1.0), 1.0);
 }

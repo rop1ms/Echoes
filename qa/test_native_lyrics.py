@@ -65,7 +65,8 @@ class NativeLyrics(unittest.TestCase):
             p._ntext_keep = p._ntext
         p.__dict__.pop('_lq_arr', None)
         p._pos = (ms, 1000.0)
-        clock = SimpleNamespace(monotonic=lambda: 1000.0)
+        p._shown_at = None
+        clock = SimpleNamespace(monotonic=lambda: 1000.0, perf_counter=lambda: 1000.0)
         with patch.object(lyrics_view, 'time', clock):
             p._update_state()
             p._alpha = [p._base_alpha(i) for i in range(len(p._texts))]

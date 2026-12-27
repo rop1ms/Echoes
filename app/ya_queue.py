@@ -61,6 +61,9 @@ class QueueRow(QWidget):
         sub = QLabel(t.get("artist", "") or "Неизвестный исполнитель")
         sub.setObjectName("YaSub")
         sub.setStyleSheet("background:transparent;")
+        import flac_badge
+        if flac_badge.is_flac(t):
+            title.setText(title.text() + "  ·  FLAC")
         col.addWidget(title)
         col.addWidget(sub)
         lay.addWidget(pic)

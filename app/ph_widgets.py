@@ -227,6 +227,7 @@ class PhSegments(QFrame):
         self._full = {k: b.text() for k, b in self.buttons.items()}
         self._icons = bool(items) and all(len(it) > 2 and it[2] for it in items)
         self._fm = QFontMetrics(seg_font)
+        self._pad, self._tight = 0, False
         if items:
             self.buttons[items[0][0]].setChecked(True)
         self.group.buttonToggled.connect(lambda *_: self._fit())
@@ -248,6 +249,25 @@ class PhSegments(QFrame):
         n = len(self.buttons)
         avail = self.width() - 6 - 2 * (n - 1)
         pad = ph.px(14) + ph.px(26)                     # значок, отступы кнопки
+        if not self._tight:                             # настоящие отступы стиля: «Моя волна» резалась на букву
+            for b in self.buttons.values():
+                if b.text():
+                    self._pad = max(pad, b.sizeHint().width() - self._fm.horizontalAdvance(b.text()))
+                    break
+        pad = self._pad or pad
+        words = sum(self._fm.horizontalAdvance(t) for t in self._full.values())
+        slim = ph.px(14) + 20                           # подписи входят, если поджать поля кнопок
+        tight = words + n * pad > avail >= words + n * slim
+        if tight != self._tight:
+            self._tight = tight
+            for b in self.buttons.values():
+                b.setStyleSheet("padding-left:3px;padding-right:3px;" if tight else "")
+        if tight:
+            pad = slim
+        lay = self.layout()
+        for i, k in enumerate(self.buttons):            # место — по длине подписи, а не поровну
+            if lay.stretch(i):
+                lay.setStretch(i, self._fm.horizontalAdvance(self._full[k]) + pad)
         need = sum(self._fm.horizontalAdvance(t) + pad for t in self._full.values())
         cur = self.current()
         keep_cur = (avail - (n - 1) * (ph.px(14) + ph.px(18))

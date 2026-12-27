@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import data_home
+import json
 import math
 import random
 import time
@@ -592,6 +593,9 @@ def _draw_icon(p: QPainter, name: str, col: QColor):
             box = QRectF(12-radius, 7-radius, radius*2, radius*2)
             p.drawArc(box, 140*16, 80*16)
             p.drawArc(box, -40*16, 80*16)
+    elif name == "pocket":
+        p.drawRoundedRect(QRectF(6, 2.5, 12, 19), 2.6, 2.6)
+        p.drawLine(QPointF(10.5, 18.2), QPointF(13.5, 18.2))
     elif name == "users":
         p.drawEllipse(QRectF(5, 5, 7, 7))
         p.drawArc(QRectF(2.5, 14, 12, 10), 20 * 16, 140 * 16)
@@ -1146,6 +1150,10 @@ class TrackDelegate(QStyledItemDelegate):
         if not row:
             return
         self._paint_cached(p, opt, row)
+        view = getattr(opt, "widget", None)
+        if getattr(view, "mix_scope", ""):                     # «Микс»: BPM, Camelot и кнопки переходов — вживую
+            import mix_ui
+            mix_ui.paint(p, view, idx.row(), opt.rect, self.shell)
         hover = bool(opt.state & QStyle.StateFlag.State_MouseOver)
         if not hover and not row.get("remote") and self.shell.is_current(row["t"]):
             playing = self.shell.is_playing()
@@ -1212,7 +1220,8 @@ class TrackDelegate(QStyledItemDelegate):
             return self._paint_row(p,opt,row)
         key = (r.width(), r.height(), dpr, hover, sel, remote, bool(row.get("owned")), cur,
                cur and self.shell.is_playing(), not remote and self.shell.is_liked(t), str(row.get("dl")), str(pv),
-               cpk, t.get("title"), t.get("artist"), t.get("duration"), t.get("album"), row.get("ctx"),
+               bool(getattr(view, "mix_scope", "")), cpk, t.get("title"), t.get("artist"), t.get("duration"), t.get("album"), row.get("ctx"),
+               __import__("flac_badge").is_flac(t),
                TEXT, MUTED, YELLOW)
         if c is None or c[0] != key:
             buf = QPixmap(max(1, int(r.width() * dpr + 0.5)), max(1, int(r.height() * dpr + 0.5)))
@@ -1265,9 +1274,13 @@ class TrackDelegate(QStyledItemDelegate):
                              ("pause" if (cur and self.shell.is_playing()) else "play"), 18, "#ffffff")
                 ic.paint(p, cov_r.adjusted(11, 11, -11, -11))
         tx = cov_r.right() + 14
-        tw = dots_r.left() - tx - 10
+        tr_ = r
+        if getattr(view, "mix_scope", ""):                     # справа — колонка «Микса»
+            import mix_ui
+            tr_ = mix_ui.text_rect(view, r)
+        tw = dots_r.left() - (r.right() - tr_.right()) - tx - 10
         alb = self.album_of(row)
-        alb_r = self.album_zone(r) if alb else None
+        alb_r = self.album_zone(tr_) if alb else None
         if alb_r is not None and alb_r.width() >= 40:           # альбом — в пустой середине широкой строки
             tw = alb_r.left() - tx - 24
             fa = ya_font(12)
@@ -1281,8 +1294,8 @@ class TrackDelegate(QStyledItemDelegate):
         p.setFont(f)
         p.setPen(QColor(YELLOW) if cur else QColor(TEXT))
         fm = QFontMetrics(f)
-        p.drawText(QRect(tx, r.top() + 9, tw, 20), Qt.AlignmentFlag.AlignVCenter,
-                   fm.elidedText(title, Qt.TextElideMode.ElideRight, tw))
+        import flac_badge
+        flac_badge.title(p, QRect(tx, r.top() + 9, tw, 20), title, flac_badge.is_flac(t))
         f2 = ya_font(12)
         p.setFont(f2)
         p.setPen(QColor(MUTED))
@@ -1583,6 +1596,10 @@ class TrackListView(QListView):
             dots = TrackDelegate.dots_zone(self.visualRect(idx))
             pt = e.position().toPoint()
             row = _row(idx)
+            if getattr(self, "mix_scope", ""):
+                import mix_ui
+                if mix_ui.click(self, idx.row(), pt, self.shell):
+                    return
             if dots.contains(pt):
                 self.setCurrentIndex(idx)
                 self._menu(pt)
@@ -1608,7 +1625,10 @@ class TrackListView(QListView):
                     self.shell.play_row(row)
                 self.viewport().update()
                 return
-            ah = TrackDelegate.album_hit(self.visualRect(idx), row)
+            ar = self.visualRect(idx)
+            if getattr(self, "mix_scope", ""):
+                ar = mix_ui.text_rect(self, ar)
+            ah = TrackDelegate.album_hit(ar, row)
             if ah is not None and ah.contains(pt) and not (e.modifiers() & Qt.KeyboardModifier.ControlModifier):
                 self.shell.open_album(TrackDelegate.album_of(row).lower())   # клик по альбому — открыть альбом
                 return
@@ -1681,6 +1701,10 @@ class TrackListView(QListView):
         if not idx.isValid():
             return
         row = _row(idx)
+        if getattr(self, "mix_scope", ""):
+            import mix_ui
+            if mix_ui.pill_menu(self, idx.row(), pos, self.shell):
+                return
         if row and row.get("remote"):
             m = QMenu(self)
             m.addAction("Послушать 30 секунд", lambda: self.shell.preview_row(row, self))
@@ -1699,8 +1723,12 @@ class TrackListView(QListView):
         m.addAction("＋  Добавить в очередь", lambda: self.shell.win.queue_add([t]))
         m.addAction("Теги, обложка и текст…", lambda: self.shell.win.edit_track_tags(t))
         self.shell.win.reveal_action(m, t)
+        if str(t.get("path", "")).startswith("stream:"):
+            m.addAction("Не та версия…", lambda: __import__("wrong_version").open_for(self.shell.win, t))
         if row.get("ctx") != "library":
             m.addAction("Найти в коллекции", lambda: self.shell.find_in_collection(t))
+        if getattr(self, "mix_scope", ""):
+            mix_ui.track_menu(m, self, t, self.shell)
         if hasattr(self.shell.win, "export_effects"):
             m.addAction("Экспорт с эффектами…", lambda: self.shell.win.export_effects([t]))
         if str(t.get("path", "")).lower().endswith(".mp3"):
@@ -3132,6 +3160,8 @@ class YaShell(QWidget):
         self.pages["duel"] = DuelPage(self)
         from ya_follows import FollowsPage                     # подписки на исполнителей и их новые релизы
         self.pages["follows"] = FollowsPage(self)
+        import pocket_page                                     # маленький плеер и его карта памяти
+        self.pages["pocket"] = pocket_page.PocketPage(self)
         import artist_follow
         if getattr(win, "_release_watch", None) is None:
             win._release_watch = artist_follow.ReleaseWatcher(win)
@@ -3187,7 +3217,7 @@ class YaShell(QWidget):
         self._logo = Logo()
         sv.addWidget(self._logo)
         sv.addSpacing(10)
-        for key in ("search", "wave", "foryou", "collection", "albums", "follows", "tierlist", "duel", "net",
+        for key in ("search", "wave", "foryou", "collection", "albums", "pocket", "follows", "tierlist", "duel", "net",
                     "settings"):
             b = self._nav_btns[key]
             b.setText("  " + self.NAV_TEXT[key])
@@ -3234,18 +3264,30 @@ class YaShell(QWidget):
 
 
     NAV_TEXT = {"search": "Поиск", "wave": "Моя волна", "foryou": "Для вас и тренды", "collection": "Коллекция",
-                "albums": "Альбомы", "follows": "Подписки", "tierlist": "Тирлист музыки", "duel": "Дуэль треков", "net": "Echoes.NET",
+                "albums": "Альбомы", "pocket": "Плеер", "follows": "Подписки", "tierlist": "Тирлист музыки", "duel": "Дуэль треков",
+                "net": "Echoes.NET",
                 "settings": "Настройки и звук"}
     NAV_ICON = {"search": "search", "wave": "wave", "foryou": "note", "collection": "collection", "albums": "album",
-                "follows": "users",
+                "follows": "users", "pocket": "pocket",
                 "tierlist": "tier", "duel": "duel", "net": "net", "settings": "settings"}
+
+    def set_pocket(self, on, button=None):
+        """«У меня есть маленький плеер»: раздел «Плеер» в меню."""
+        self.win.settings["pocket_on"] = bool(on)
+        self.win.save_settings()
+        self._nav_btns["pocket"].setVisible(bool(on))
+        if self.ph is not None:
+            self.ph.menu_changed()
+        if button is not None:
+            button.setText("Убрать раздел" if on else "У меня есть")
 
     def _build_nav_common(self, win):
         """Кнопки разделов (общие для обеих раскладок), список плейлистов, профиль, счётчик Echoes.NET."""
+        import pocket_page
         self.nav = QButtonGroup(self)
         self.nav.setExclusive(True)
         self._nav_btns = {}
-        for key in ("search", "wave", "foryou", "collection", "albums", "follows", "tierlist", "duel", "net",
+        for key in ("search", "wave", "foryou", "collection", "albums", "pocket", "follows", "tierlist", "duel", "net",
                     "settings"):
             ic = self.NAV_ICON[key]
             b = QPushButton()
@@ -3261,6 +3303,8 @@ class YaShell(QWidget):
             b.clicked.connect(lambda _=False, k=key: self.show_page(k))
             self.nav.addButton(b)
             self._nav_btns[key] = b
+            if key == "pocket" and not pocket_page.enabled(win):
+                b.hide()
         self.net_badge = QLabel("")
         self.net_badge.setObjectName("YaBadge")
         self.net_badge.setFixedHeight(18)
@@ -3374,7 +3418,7 @@ class YaShell(QWidget):
         sec = QLabel("РАЗДЕЛЫ"); sec.setObjectName("YaSideHead")
         self._side_head = sec
         sv.addWidget(sec)
-        for key in ("wave", "foryou", "albums", "follows", "tierlist", "duel"):
+        for key in ("wave", "foryou", "albums", "pocket", "follows", "tierlist", "duel"):
             b = self._nav_btns[key]
             b.setText("  " + self.NAV_TEXT[key])
             sv.addWidget(b)
@@ -3479,6 +3523,47 @@ class YaShell(QWidget):
         if self._cur_page == "playlist" and self._pl_name == LIKED:
             self.open_playlist(LIKED, keep_history=True)
 
+    def like_playlist(self, name, quiet=False) -> int:
+        """Лайк всем трекам плейлиста разом (одна запись на диск, порядок — как в плейлисте)."""
+        pls = self.win.playlists
+        liked = pls.setdefault(LIKED, {"tracks": [], "desc": "Треки, которые вам понравились", "cover": ""})
+        have = {str(x.get("path", "")) for x in liked["tracks"]}
+        new = []
+        for t in (pls.get(name) or {}).get("tracks", []):
+            p = str(t.get("path", ""))
+            if p and p not in have:
+                have.add(p)
+                new.append(dict(t))
+        if new:
+            if self.win.queue_context == LIKED:            # «Мне нравится» играет — номера очереди не сдвигать
+                liked["tracks"].extend(new)
+            else:
+                liked["tracks"][:0] = new
+            self.__dict__.setdefault("_bulk_likes", {})[name] = {str(t["path"]) for t in new}
+            self._likes_changed()
+        if not quiet:
+            self.win._toast(f"Лайков поставлено: {len(new)}" if new else "Все треки уже в «Мне нравится»")
+        return len(new)
+
+    def unlike_playlist(self, name):
+        """Отменить «Лайкнуть все»: снять только те лайки, что поставило оно."""
+        paths = self.__dict__.get("_bulk_likes", {}).pop(name, set())
+        liked = (self.win.playlists.get(LIKED) or {}).get("tracks", [])
+        rows = [i for i, t in enumerate(liked) if str(t.get("path", "")) in paths]
+        if rows:
+            self.win.playlist_remove_rows(LIKED, rows)
+            self._likes_changed()
+        self.win._toast(f"Лайков снято: {len(rows)}")
+
+    def _likes_changed(self):
+        self._liked_cache = None
+        self.win._ya_save_playlists()
+        self._update_like_btn()
+        self.refresh_sidebar()
+        TrackListView.refresh_visible()
+        if self._cur_page == "playlist" and self._pl_name == LIKED:
+            self.open_playlist(LIKED, keep_history=True)
+
     def user_playlists(self):
         return [n for n in self.win.playlists if n not in AUTO_PLAYLISTS]
 
@@ -3565,6 +3650,12 @@ class YaShell(QWidget):
         m.addSeparator()
         m.addAction("Переименовать…", lambda: self.win._pd_rename(name))
         m.addAction("Поделиться файлом…", lambda: getattr(self.win, "share_playlist", lambda *_: None)(name))
+        if name != LIKED:
+            m.addAction("Лайкнуть все треки", lambda: self.like_playlist(name))
+            if self.__dict__.get("_bulk_likes", {}).get(name):
+                m.addAction("Отменить «Лайкнуть все»", lambda: self.unlike_playlist(name))
+            import playlist_sync
+            playlist_sync.add_menu(self.win, m, name)
         m.addAction("Удалить плейлист", lambda: self._delete_playlist(name))
         m.exec(self.pl_side.viewport().mapToGlobal(pos))
 
@@ -3751,6 +3842,7 @@ class YaShell(QWidget):
         previous_hint=self.__dict__.get('_prev_page',missing)
         history=self.__dict__.get('_page_hist',missing)
         if history is not missing:history=list(history)
+        zone=self.__dict__.get('_zone')
         saved_choice=self.win.settings.get('ya_page',missing)
         lyrics=self.btn_lyrics.isChecked();queue_style=self.btn_queue.styleSheet()
         try:
@@ -3765,6 +3857,7 @@ class YaShell(QWidget):
             self._cur_page=previous
             if previous_hint is missing:self.__dict__.pop('_prev_page',None)
             else:self._prev_page=previous_hint
+            self._enter_zone(zone)
             if history is missing:self.__dict__.pop('_page_hist',None)
             else:self._page_hist=history
             if saved_choice is missing:self.win.settings.pop('ya_page',None)
@@ -3810,6 +3903,8 @@ class YaShell(QWidget):
                 print("[veil]", e)
         if remember and self._cur_page != key:
             self._remember()
+        if ph_ is not None and key in self.ZONE_ROOTS:
+            self._enter_zone(self.ZONE_ROOTS[key])
         self._cur_page = key
         self._last_nav = __import__("time").monotonic()
         try:                              # вкладки листают — фоновые расчёты на Python уступают процессор
@@ -3841,6 +3936,8 @@ class YaShell(QWidget):
             self.pages["tierlist"].refresh()
         if key == "follows":
             self.pages["follows"].refresh()
+        if key == "pocket":
+            self.pages["pocket"].refresh()
         if key == "net":
             self.pages["net"].on_show()
         if key in ("foryou", "collection", "wave", "search", "albums") and (key in self._dirty or key == "foryou"
@@ -3850,7 +3947,7 @@ class YaShell(QWidget):
             if not (key in self.STALE_OK and key in self.__dict__.get("_built", ())):
                 self._rebuild(key)
         # плавная смена страницы (ui_anim): вперёд/назад — по порядку вкладок слева
-        order = ["wave", "search", "foryou", "collection", "albums", "follows", "tierlist", "duel", "net", "playlist",
+        order = ["wave", "search", "foryou", "collection", "albums", "pocket", "follows", "tierlist", "duel", "net", "playlist",
                  "artist",
                  "profile", "queue", "lyrics", "listening", "settings"]
         cur = self.stack.currentWidget()
@@ -3955,13 +4052,148 @@ class YaShell(QWidget):
 
     # ── история страниц: «Назад» возвращает ровно туда, где были (артист → другой артист → альбом …) ── #
 
+    # Разделы меню: кнопка меню возвращает в последний из них. Плейлисты и альбомы открываются панелью
+    # коллекции и помнит их её кнопка; у настроек, сети и очереди — тоже свои.
+    MENU_PAGES = ("search", "wave", "foryou", "albums", "pocket", "follows", "tierlist", "duel", "profile",
+                  "artist", "release", "online_artist")
+    COLLECTION_PAGES = ("collection", "playlist")
+
+    # Меню и коллекция — две разные ветки, у каждой своя история и своё последнее место. Артист, альбом или плейлист
+    # принадлежат той ветке, из которой открыты; открытые с самого плеера («loose») — ни той, ни другой.
+    ZONE_ROOTS = dict({k: "menu" for k in ("search", "wave", "foryou", "albums", "pocket", "follows", "tierlist", "duel",
+                                           "profile")}, collection="collection")
+
+    def _enter_zone(self, zone):
+        d = self.__dict__
+        old = d.get("_zone")
+        if zone == old and zone != "loose":
+            return
+        saved = d.setdefault("_zone_hist", {})
+        saved[old] = (d.pop("_page_hist", []), d.pop("_page_fwd", []))
+        self._page_hist, self._page_fwd = saved.pop(zone, ([], [])) if zone != "loose" else ([], [])
+        self._zone = zone
+
     def _hist_state(self) -> tuple:
         k = self._cur_page
         if k == "artist":
             return ("artist", self.pages["artist"].name)
         if k == "playlist":
             return ("playlist", self._pl_kind, self._pl_name)
+        if k in ("release", "online_artist"):
+            return (k,) + tuple(self.__dict__.get("_open_args", {}).get(k, ()))
         return (k,)
+
+    def _page_scroll(self):
+        """Главная прокрутка открытой страницы (самая высокая из видимых)."""
+        from PyQt6.QtWidgets import QAbstractScrollArea
+        page = self.stack.currentWidget()
+        if page is None:
+            return None
+        areas = ([page] if isinstance(page, QAbstractScrollArea) else []) + page.findChildren(QAbstractScrollArea)
+        areas = [a for a in areas if a.verticalScrollBar().maximum() > 0 and a.isVisibleTo(page)]
+        return max(areas, key=lambda a: a.height() * a.width()).verticalScrollBar() if areas else None
+
+    def save_place(self):
+        """Запомнить открытую страницу и место на ней: меню откроется здесь же, и после перезапуска тоже."""
+        k = self._cur_page
+        if not k or k == "lyrics":
+            return
+        st = self._hist_state()
+        sb = self._page_scroll()
+        y = sb.value() if sb is not None else 0
+        sc = self.__dict__.setdefault("_scrolls", {})
+        sc[repr(st)] = y
+        while len(sc) > 120:
+            sc.pop(next(iter(sc)))
+        last = self.win.settings.get("ya_last")
+        last = dict(last) if isinstance(last, dict) else {}
+        for name, pages in (("menu", self.MENU_PAGES), ("collection", self.COLLECTION_PAGES)):
+            if k in pages and self.__dict__.get("_zone") == name:
+                last[name] = [list(st), y]
+        try:
+            json.dumps(last)
+        except (TypeError, ValueError):
+            return
+        if last != self.win.settings.get("ya_last"):
+            self.win.settings["ya_last"] = last
+            self.win._schedule_settings_save()
+
+    def _scroll_to(self, y):
+        """Вернуть место на странице: список наполняется не сразу, поэтому несколько попыток."""
+        if not y:
+            return
+        st = self._hist_state()
+
+        def put(left):
+            if self._hist_state() != st:
+                return
+            sb = self._page_scroll()
+            if sb is not None and sb.maximum() >= y:
+                sb.setValue(y)
+            elif left:
+                QTimer.singleShot(60, lambda: put(left - 1))
+            elif sb is not None:
+                sb.setValue(sb.maximum())
+        QTimer.singleShot(0, lambda: put(12))
+
+    def restore_last(self, which) -> bool:
+        """Открыть последнюю страницу меню (which — «menu» или «collection»). False — открывать нечего."""
+        rec = (self.win.settings.get("ya_last") or {}).get(which)
+        try:
+            st, y = tuple(rec[0]), int(rec[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            return False
+        if not st or st[0] not in (self.MENU_PAGES if which == "menu" else self.COLLECTION_PAGES):
+            return False                                       # запись прежней версии: меню помнило и плейлисты
+        self._enter_zone(which)
+        if which == "collection":                              # «Назад» из плейлиста — в саму коллекцию
+            self._page_hist, self._page_fwd = [("collection",)], []
+        return self._open_state(st, y)
+
+    def _open_state(self, st, y=None) -> bool:
+        """Открыть страницу из истории. Уже загруженную не перезагружать — она на том же месте."""
+        k = st[0]
+        if y is None:
+            y = self.__dict__.get("_scrolls", {}).get(repr(tuple(st)), 0)
+        if k == "artist":
+            if len(st) < 2 or not st[1]:
+                return False
+            if self.pages["artist"].name != st[1]:
+                self.pages["artist"].load(st[1], _artist_index(self.win.library).tracks_for(st[1]))
+            self.show_page("artist", remember=False)
+        elif k == "playlist":
+            if len(st) < 3 or not st[2]:
+                return False
+            if st[1] == "album":
+                if not self._albums or "albums" in self._dirty:
+                    self._albums = self.album_index()
+                if st[2] not in self._albums:                  # альбом удалили из коллекции
+                    return False
+                self.open_album(st[2], keep_history=True)
+            else:
+                if st[2] not in self.win.playlists:
+                    return False
+                self.open_playlist(st[2], keep_history=True)
+        elif k == "release":
+            if len(st) < 5:
+                return False
+            if k not in self.pages or tuple(self.__dict__.get("_open_args", {}).get(k, ())) != tuple(st[1:]):
+                self.open_release(*st[1:5], keep_history=True)
+            else:
+                self.show_page(k, remember=False)
+        elif k == "online_artist":
+            if len(st) < 2:
+                return False
+            if k not in self.pages or tuple(self.__dict__.get("_open_args", {}).get(k, ())) != tuple(st[1:]):
+                self.open_online_artist(st[1], keep_history=True)
+            else:
+                self.show_page(k, remember=False)
+        elif k in self.pages:
+            self.show_page(k, remember=False)
+        else:
+            return False
+        self._scroll_to(y)
+        return True
 
     # ── режим геймера (game_mode.py) ──
     def _gamer_setup(self):
@@ -4018,34 +4250,79 @@ class YaShell(QWidget):
         """Запомнить текущую страницу (вызывать ДО перехода: страницы артиста/плейлиста грузятся заранее)."""
         if not self._cur_page or self._cur_page == "lyrics":
             return
+        self.save_place()
+        ph_ = self.__dict__.get("ph")
+        if ph_ is not None and not ph_.overlay_open():         # открывают с плеера: возвращаться некуда
+            self._enter_zone("loose")
+            return
         hist = self.__dict__.setdefault("_page_hist", [])
         st = self._hist_state()
         if not hist or hist[-1] != st:
             hist.append(st)
             del hist[:-50]
+        self.__dict__.pop("_page_fwd", None)                   # пошли новой дорогой — «вперёд» больше некуда
         self._prev_page = self._cur_page
 
     def go_back(self):
         hist = self.__dict__.get("_page_hist") or []
         cur = self._hist_state()
+        self.save_place()
         while hist:
             st = hist.pop()
-            if st == cur or st[0] not in self.pages:
-                continue
-            if st[0] == "artist" and st[1]:
-                from artist_identity import ArtistIndex
-                index = _artist_index(self.win.library)
-                self.pages["artist"].load(st[1], index.tracks_for(st[1]))
-                self.show_page("artist", remember=False)
-            elif st[0] == "playlist" and st[2]:
-                if st[1] == "album":
-                    self.open_album(st[2], keep_history=True)
-                else:
-                    self.open_playlist(st[2], keep_history=True)
-            else:
-                self.show_page(st[0], remember=False)
+            if st != cur and self._open_state(st):
+                self.__dict__.setdefault("_page_fwd", []).append(cur)
+                return
+        zone = self.__dict__.get("_zone")
+        if zone == "loose":
+            self.ph.close_overlay()
+        elif zone == "collection":
+            if self._cur_page != "collection":
+                self.show_page("collection", remember=False)
+        else:
+            self.show_page("foryou", remember=False)
+
+    def go_forward(self):
+        fwd = self.__dict__.get("_page_fwd") or []
+        cur = self._hist_state()
+        self.save_place()
+        while fwd:
+            st = fwd.pop()
+            if st != cur and self._open_state(st):
+                self.__dict__.setdefault("_page_hist", []).append(cur)
+                return
+
+    def mousePressEvent(self, e):
+        """Боковые кнопки мыши — «назад» и «вперёд» по страницам."""
+        ph_ = self.__dict__.get("ph")
+        if e.button() in (Qt.MouseButton.BackButton, Qt.MouseButton.ForwardButton) \
+                and (ph_ is None or ph_.overlay_open()):
+            (self.go_back if e.button() == Qt.MouseButton.BackButton else self.go_forward)()
+            e.accept()
             return
-        self.show_page("foryou", remember=False)
+        super().mousePressEvent(e)
+
+    def track_menu(self, t, gpos):
+        """Меню играющего трека (правый клик по полоске плеера)."""
+        m = QMenu(self)
+        m.addAction("Убрать из «Мне нравится»" if self.is_liked(t) else "Мне нравится", lambda: self.toggle_like(t))
+        sub = m.addMenu("Добавить в плейлист")
+        for name in self.user_playlists():
+            sub.addAction(name, lambda n=name: self.add_to_playlist(t, n))
+        sub.addSeparator()
+        sub.addAction("Новый плейлист…", lambda: self.add_to_new_playlist(t))
+        if str(t.get("path", "")).startswith("stream:"):
+            m.addAction("Не та версия…", lambda: __import__("wrong_version").open_for(self.win, t))
+        __import__("track_trim").actions(self.win, m, t)
+        a = _artist_main(t.get("artist", ""))
+        if a:
+            m.addAction(f"Исполнитель: {a}", lambda: self.open_artist(a))
+        alb = " ".join(str(t.get("album") or "").split())
+        if alb and alb.lower() not in _NO_ALBUM:
+            if not self._albums or "albums" in self._dirty:
+                self._albums = self.album_index()
+            if alb.lower() in self._albums:
+                m.addAction(f"Альбом: {alb}", lambda: self.open_album(alb.lower()))
+        m.exec(gpos)
 
     # ── плеер (низ) ───────────────────────────────────────────────────── #
 
@@ -4225,7 +4502,7 @@ class YaShell(QWidget):
             if card is not None:
                 card.setVisible(not icons and bool(card.name))
             self._side_head.setVisible(not icons)
-            for key in ("wave", "foryou", "albums", "follows", "tierlist", "duel", "settings"):
+            for key in ("wave", "foryou", "albums", "pocket", "follows", "tierlist", "duel", "settings"):
                 b = self._nav_btns[key]
                 b.setText("" if icons else "  " + self.NAV_TEXT[key])
                 b.setStyleSheet("QPushButton{padding:9px 0px;text-align:center;}" if icons else "")
@@ -4434,7 +4711,8 @@ class YaShell(QWidget):
             self.search_edit.setClearButtonEnabled(True)
         page.v.addWidget(self.search_edit)
         # где искать: коллекция или интернет (YouTube Music + SoundCloud)
-        mrow = QHBoxLayout(); mrow.setSpacing(8); mrow.setContentsMargins(0, 14, 0, 0)
+        mbox = QWidget(); mbox.setObjectName("YaPageInner")    # узкое окно — «Скачивать в» уходит на вторую строку
+        mrow = FlowLayout(mbox, 22, 8); mrow.setContentsMargins(0, 14, 0, 0)
         self.s_local = chip("В коллекции"); self.s_net = chip("В интернете")
         self.s_net.setIcon(ya_icon("wave", 16)); self.s_net.setIconSize(QSize(16, 16))
         gm = QButtonGroup(page); gm.setExclusive(True)
@@ -4446,7 +4724,6 @@ class YaShell(QWidget):
         self.s_net.setChecked(True)                             # по умолчанию ищем в интернете
         self.s_net.setIcon(ya_icon("wave", 16, "#000000"))
         mrow.addWidget(seg_group(self.s_local, self.s_net))
-        mrow.addSpacing(14)
         self.s_src = {}
         gs = QButtonGroup(page); gs.setExclusive(True)
         src_btns = []
@@ -4459,11 +4736,13 @@ class YaShell(QWidget):
         self.s_src["all"].setChecked(True)
         self.s_src_group = seg_group(*src_btns)
         mrow.addWidget(self.s_src_group)
-        mrow.addStretch(1)
         self.s_target_lbl = QLabel("Скачивать в:"); self.s_target_lbl.setObjectName("YaSub")
         self.s_target = QComboBox(); self.s_target.setMinimumWidth(170)
-        mrow.addWidget(self.s_target_lbl); mrow.addWidget(self.s_target)
-        page.v.addLayout(mrow)
+        tbox = QWidget(); tbox.setObjectName("YaPageInner"); tbox.setFixedHeight(44)
+        th = QHBoxLayout(tbox); th.setContentsMargins(0, 0, 0, 0); th.setSpacing(8)
+        th.addWidget(self.s_target_lbl); th.addWidget(self.s_target)
+        mrow.addWidget(tbox)
+        page.v.addWidget(mbox)
         row = QHBoxLayout(); row.setSpacing(8); row.setContentsMargins(0, 10, 0, 0)
         self.s_pop = chip("Популярное"); self.s_hist = chip("История")
         g = QButtonGroup(page); g.setExclusive(True)
@@ -4571,8 +4850,10 @@ class YaShell(QWidget):
         self.search_edit.blockSignals(False)
         self._search_mode_changed()
 
-    def open_release(self, kind, artist, rel=None, browse_id=None):
+    def open_release(self, kind, artist, rel=None, browse_id=None, keep_history=False):
         """Альбом / сингл исполнителя (треклист с прослушиваниями) или все его треки."""
+        if not keep_history:
+            self._remember()
         page = self.pages.get("release")
         if page is None:
             from ya_online import ReleasePage
@@ -4583,9 +4864,12 @@ class YaShell(QWidget):
             page.open_all(artist, browse_id)
         else:
             page.open_album(artist, rel or {})
-        self.show_page("release")
+        self.__dict__.setdefault("_open_args", {})["release"] = (kind, artist, rel, browse_id)
+        self.show_page("release", remember=False)
 
-    def open_online_artist(self, artist: dict):
+    def open_online_artist(self, artist: dict, keep_history=False):
+        if not keep_history:
+            self._remember()
         page = self.pages.get("online_artist")
         if page is None:
             from ya_online import OnlineProfilePage
@@ -4593,7 +4877,8 @@ class YaShell(QWidget):
             self.pages["online_artist"] = page
             self.stack.addWidget(page)
         page.load(artist)
-        self.show_page("online_artist")
+        self.__dict__.setdefault("_open_args", {})["online_artist"] = (artist,)
+        self.show_page("online_artist", remember=False)
 
     def _search_changed(self):
         if self._search_online():
@@ -5468,7 +5753,7 @@ class YaShell(QWidget):
                     songs = []
                     try:
                         bid = online_search.ytm_artist_id(only)
-                        songs = online_search.ytm_all_songs(bid) if bid else []
+                        songs = online_search.ytm_all_songs(bid, name=only) if bid else []
                         if not songs:
                             sid = online_search.sc_artist_id(only)
                             songs = online_search.sc_all_songs(sid) if sid else []
@@ -5762,6 +6047,8 @@ class YaShell(QWidget):
             if t is not None:
                 self.win.reveal_action(m, t)
             m.addAction("Текст песни", self.toggle_lyrics)
+            if t is not None and str(t.get("path", "")).startswith("stream:"):
+                m.addAction("Не та версия…", lambda: __import__("wrong_version").open_for(self.win, t))
             m.addAction("Версии трека… (slowed, sped up, remix)", lambda: __import__("ya_versions").open_versions(self))
             m.addAction("Мини-плеер поверх окон  (Ctrl+Alt+N)", lambda: __import__("ya_quick").toggle_mini(self.win))
             m.addAction("Палитра команд  (Ctrl+K)", lambda: __import__("ya_quick").open_palette(self.win))
@@ -6031,11 +6318,10 @@ class YaShell(QWidget):
         self._pl_name, self._pl_kind = key, "album"
         self.pp_dlalb.hide()
         self.pp_sort.hide()
-        self.pp_cover.size_ = 180
-        self.pp_cover.setFixedSize(180, 180)
         self.pp_cover._path = None
         self.pp_cover.radius = 12
-        self.pp_cover.set_cover(a["cover"], a["name"])
+        self._pp_cov = (a["cover"], a["name"])
+        self.pp_cover.set_cover(*self._pp_cov)
         self.pp_kind.setText("Альбом")
         self.pp_name.setText(a["name"])
         total = a["dur"]
@@ -6053,6 +6339,8 @@ class YaShell(QWidget):
         self._pp_filters_reset(tracks, key)
         self.pp_list.set_rows([{"t": t, "ctx": ALBUM_PL, "i": i, "alb_tracks": tracks, "alb_name": a["name"],
                                 "owned": True} for i, t in enumerate(tracks)])
+        import mix_ui
+        mix_ui.opened(self)
         import ya_decor
         ya_decor.fly_to(self, self.pp_cover)                   # обложка «перелетает» с карточки
         self.show_page("playlist", remember=False)
@@ -6122,6 +6410,7 @@ class YaShell(QWidget):
             rows.append({"t": lt, "ctx": ALBUM_PL, "i": pos[id(lt)], "alb_tracks": ordered,
                          "alb_name": a["name"], "owned": True})
         self.pp_list.set_rows(rows)
+        self.pp_mixbar.refresh()
         total = len(rows)
         have = sum(1 for r in rows if r.get("owned"))
         self._album_dl_button(rows)
@@ -6172,7 +6461,6 @@ class YaShell(QWidget):
         self.pp_name = QLabel(""); self.pp_name.setStyleSheet("font-size:40px;font-weight:900;")
         self.pp_meta = QLabel(""); self.pp_meta.setObjectName("YaSub")
         col.addWidget(self.pp_kind); col.addWidget(self.pp_name); col.addWidget(self.pp_meta)
-        btns = QHBoxLayout(); btns.setSpacing(10)
         self.pp_play = QPushButton("  Слушать")
         self.pp_play.setObjectName("YaYellow")
         self.pp_play.setIcon(ya_icon("play", 18, "#000000"))
@@ -6203,18 +6491,23 @@ class YaShell(QWidget):
             b, (self.win.settings.get("sort_pl") or {}).get(getattr(self, "_pl_name", "")) or "default",
             self._set_pl_sort))
         self.pp_sort.hide()                             # только у плейлистов (у альбома — порядок альбома)
-        for b in (self.pp_play, self.pp_shuffle, self.pp_wave, self.pp_add, self.pp_dlalb, self.pp_sort,
-                  self.pp_more):
-            btns.addWidget(b)
-        btns.addStretch(1)
-        col.addLayout(btns)
+        import mix_ui
+        from ya_fit import FitHead, FitRow                       # окно узкое — кнопки сворачиваются до значков, а не режутся
+        self.pp_mix = mix_ui.make_button(self)
+        self.pp_btns = FitRow([(self.pp_play, 9), (self.pp_shuffle, 3), (self.pp_mix, 4), (self.pp_wave, 5),
+                               (self.pp_add, 2), (self.pp_dlalb, 5), (self.pp_sort, 1), (self.pp_more, None)])
         col.addStretch(1)
         head.addLayout(col, 1)
         v.addLayout(head)
+        self._pp_head = FitHead(page, self.pp_btns, (col, 4), (v, 2), on_change=self._pp_fit_head)
         self.pp_hint = QLabel("Перетаскивайте треки мышкой, чтобы поменять порядок  ·  Ctrl/Shift + клик — "
                               "выделить несколько  ·  «⋯» или правая кнопка — убрать, теги, удалить")
         self.pp_hint.setObjectName("YaSub")
+        self.pp_hint.setWordWrap(True)
         v.addWidget(self.pp_hint)
+        self._pp_fit_head(self.pp_cover.width() < 180)      # шапка могла сжаться раньше, чем появилась подсказка
+        self.pp_mixbar = mix_ui.MixBar(self)
+        v.addWidget(self.pp_mixbar)
         from ya_decor import EmptyArt
         self.pp_empty = EmptyArt("Здесь пока пусто.\nНажмите «Добавить треки» — или в любом списке треков "
                                "правая кнопка → «Добавить в плейлист».")
@@ -6273,6 +6566,19 @@ class YaShell(QWidget):
         self.pp_name.setObjectName("YaHero")
         self._pp_tint = _HeaderTint(page, self.pp_cover, self.pp_list)   # шапка в цвет обложки
         return page
+
+    def _pp_fit_head(self, small):
+        """Узкое окно: обложка меньше, подсказка спрятана — место списку."""
+        d = 112 if small else 180
+        if self.pp_cover.width() != d:
+            self.pp_cover.size_ = d
+            self.pp_cover.setFixedSize(d, d)
+            if getattr(self, "_pp_cov", None):
+                self.pp_cover._path = None
+                self.pp_cover.set_cover(*self._pp_cov)
+        hint = self.__dict__.get("pp_hint")
+        if hint is not None:
+            hint.setMaximumHeight(0 if small else 16777215)
 
     def _pp_filter_changed(self, text):
         self.pp_list.set_filter(text)
@@ -6369,11 +6675,10 @@ class YaShell(QWidget):
         pl = self.win.playlists[name]
         tr = pl.get("tracks", [])
         cov = pl.get("cover") or (tr[0].get("cover", "") if tr else "")
-        self.pp_cover.size_ = 180
-        self.pp_cover.setFixedSize(180, 180)
         self.pp_cover._path = None
         self.pp_cover.radius = 12
-        self.pp_cover.set_cover(cov, name)
+        self._pp_cov = (cov, name)
+        self.pp_cover.set_cover(*self._pp_cov)
         import net_collab
         self.pp_kind.setText(net_collab.label(pl) or ("Открытый плейлист  ·  виден в профиле" if pl.get("public")
                                                       else "Плейлист"))
@@ -6396,6 +6701,8 @@ class YaShell(QWidget):
                                                self.win))
         self.pp_sort.setVisible(bool(tr))
         self._sort_btn_text(self.pp_sort, key)
+        import mix_ui
+        mix_ui.opened(self)
         import ya_decor
         ya_decor.fly_to(self, self.pp_cover)
         self.show_page("playlist", remember=False)
@@ -6479,7 +6786,17 @@ class YaShell(QWidget):
         m.addAction("Сменить обложку…", lambda: (self.win._pd_set_cover(name), self.open_playlist(name, True)))
         m.addAction("Переименовать…", lambda: self.win._pd_rename(name))
         m.addAction("Описание…", lambda: self.win._pd_edit_description(name))
+        if getattr(self, "_mix_undo", None):
+            import mix_extra
+            if mix_extra.undo_available(self, name):
+                m.addAction("Вернуть прежний порядок", lambda: mix_extra.undo(self, name))
         m.addAction("Поделиться файлом…", lambda: getattr(self.win, "share_playlist", lambda *_: None)(name))
+        if name != LIKED:
+            m.addAction("Лайкнуть все треки", lambda: self.like_playlist(name))
+            if self.__dict__.get("_bulk_likes", {}).get(name):
+                m.addAction("Отменить «Лайкнуть все»", lambda: self.unlike_playlist(name))
+            import playlist_sync
+            playlist_sync.add_menu(self.win, m, name)
         pub = bool(self.win.playlists.get(name, {}).get("public"))
         m.addAction("\U000f1002  Сделать закрытым (убрать из профиля)" if pub else "\U000f100c  Сделать открытым (виден в профиле всем)",
                     lambda: self._set_pl_public(name, not pub))
@@ -6804,7 +7121,9 @@ class YaShell(QWidget):
                 pos = dur = 0.0
         f = float(getattr(self.win.engine, "preset_factor", 1.0) or 1.0)
         if self.is_playing():
-            self.l_panel.set_pos_ms(int(pos * 1000 * f))
+            self.l_panel.set_pos_ms(pos * 1000 * f, f * float(getattr(self.win.engine, "speed", 1.0) or 1.0))
+        else:
+            self.l_panel.hold()
         self.l_panel.set_time(int(pos * 1000 * f), int(dur * 1000 * f))
         self.l_prog.set_state(pos / dur if dur else 0.0, dur)
 
@@ -6892,6 +7211,9 @@ class YaShell(QWidget):
         w = self._keybinds_card = player_prefs.keybinds_card(self.win); hub.v.addWidget(w)
         hub.add("tools", "Горячие клавиши", w, "клавиши бинды сочетания горячие пробел глобальные везде hotkey "
                                               "shortcut keybind")
+        import gamepad
+        w = self._gamepad_card = gamepad.settings_card(self.win); hub.v.addWidget(w)
+        hub.add("tools", "Геймпад", w, "геймпад контроллер джойстик бинды кнопки gamepad controller xbox playstation 8bitdo")
         self._build_inline_tools(hub)                      # бывшие кнопки-окна — строки настроек, раскрываются на месте
         w = self._build_wave_setting(); hub.v.addWidget(w); hub.add("play", "Слушать онлайн без скачивания", w,
                                                                     "стриминг поток youtube soundcloud")
@@ -6958,6 +7280,10 @@ class YaShell(QWidget):
             "площадка определится сама", "download", lambda: SpotifyImportDialog(w, provider="auto"),
             "перенести импорт плейлист soundcloud саундклауд youtube ютуб deezer дизер apple эпл spotify спотифай "
             "яндекс vk вк площадка")
+        import yandex_ui
+        yandex_card = yandex_ui.YandexCard(w, ya_icon("users", 20, YELLOW), YELLOW)
+        put("library", "Яндекс Музыка", yandex_card,
+            "зайти в аккаунт яндекс музыки вход войти yandex лайки мне нравится закрытые плейлисты плюс подписка flac")
         row("library", "Плейлист из файла", "Файл ECHOES, M3U или список треков", "download",
             [("Выбрать файл…", lambda: getattr(w, "import_playlist_file", lambda *_: None)())],
             "плейлист файл m3u импорт")
@@ -6978,10 +7304,20 @@ class YaShell(QWidget):
             "на подделку", "download", lambda: flac_upgrade.FlacUpgrade(w),
             "flac lossless без потерь качество hi-res hires заменить mp3 на flac улучшить звук cd рип", height=420)
         import card_sync
-        row("library", "Музыка на телефон", "SD-карта для ECHOES Lite: треки с тегами и обложками, плейлисты и "
-            "«Мне нравится» — докопирует только новое", "download", [("Открыть", lambda: card_sync.open_page(w))],
+        import pocket_page
+        pocket = si.Row("Маленький плеер", "Телефон с ECHOES Lite и картой памяти: раздел «Плеер» рядом с альбомами и "
+                        "подписками", ya_icon("pocket", 20, YELLOW),
+                        [("", lambda: self.set_pocket(not pocket_page.enabled(w), pocket.buttons[0])),
+                         ("Открыть", lambda: card_sync.open_page(w))], YELLOW)
+        pocket.buttons[0].setText("Убрать раздел" if pocket_page.enabled(w) else "У меня есть")
+        put("library", "Маленький плеер", pocket,
             "телефон sd карта памяти флешка samsung самсунг duos android андроид echoes lite перенести скинуть "
             "синхронизация itunes айтюнс")
+        row("library", "ECHOES Lite на телефон", "Плеер для старых Android: установщик на карту памяти или сразу по USB, "
+            "инструкция и список телефонов", "pocket",
+            [("Установить…", lambda: __import__("lite_install").open_dialog(w)),
+             ("Какие телефоны", lambda: __import__("lite_install").open_dialog(w, "fits"))],
+            "apk апк установить скачать echoes lite андроид android телефон samsung самсунг usb adb отладка sd карта")
         sec("library", "Найти пропавшие треки", "Треки, файлы которых на диске, а в коллекции их нет", "search",
             lambda: si.LostTracks(w), "пропавшие треки вернуть восстановить коллекция")
         # ── Инструменты ──
@@ -7154,14 +7490,14 @@ class YaShell(QWidget):
                 pass
             import ya_skin
             QTimer.singleShot(0, lambda: ya_skin.reskin(win))
-        r1 = QHBoxLayout()
+        box = QWidget(); box.setObjectName("YaPageInner")      # три длинные кнопки: в узкой панели — с переносом
+        r1 = FlowLayout(box); r1.setContentsMargins(0, 0, 0, 0)
         for key, text in (("phantom", "Phantom (по умолчанию)"), ("new", "Прежний вид Echoes"), ("classic", "Legacy — старый вид ECHOES")):
             b = chip(text)
             b.setChecked(cur == key)
             b.clicked.connect(lambda _=False, key=key: apply(ya_layout=key) if key != cur else None)
             r1.addWidget(b)
-        r1.addStretch(1)
-        v.addLayout(r1)
+        v.addWidget(box)
         r2 = QHBoxLayout()
         lab = QLabel("Панель разделов:")
         lab.setStyleSheet("background:transparent;")
@@ -7554,6 +7890,7 @@ class YaShell(QWidget):
             if self.win._listening_tools.dialog is panel:
                 self.win._listening_tools.dialog = None
         self.pages["tierlist"].shutdown()
+        self.pages["pocket"].shutdown()
         self._timer.stop()
         import ui_anim
         ui_anim._finish(self.stack)

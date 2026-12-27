@@ -10,6 +10,9 @@
 синхронизации плейлисты объединяются; дальше побеждает последнее изменение; удаление плейлиста тоже
 доходит. Ник/оформление переносятся, когда их меняют (привязка ничего не затирает).
 Состояние напоминается раз в минуту, пока устройство в сети, — догонит, если было выключено.
+
+Телефон (приложение Echoes для Android) привязывается QR-кодом: в нём тот же код и адреса этого ПК в домашней
+сети. У телефона свой ключ; снимок ему уходит, только когда что-то поменялось («sh» — отпечаток снимка).
 """
 from __future__ import annotations
 
@@ -34,11 +37,50 @@ def is_device(nd, onion) -> bool:
     return onion in devices(nd)
 
 
-def add_device(nd, onion):
+def add_device(nd, onion, phone=False):
     d = devices(nd)
+    if phone and not is_phone(nd, onion):
+        nd.settings["my_phones"] = phones(nd) + [onion]
     if onion not in d:
         nd.settings["my_devices"] = d + [onion]
-        nd.save_settings()
+    nd.save_settings()
+
+
+def phones(nd) -> list:
+    return list(nd.settings.get("my_phones") or [])
+
+
+def is_phone(nd, onion) -> bool:
+    return onion in phones(nd)
+
+
+def drop_device(nd, onion) -> bool:
+    """Убрать из своих устройств. Телефон убирается и из друзей: потерянный больше ничего не получит."""
+    if onion not in devices(nd):
+        return False
+    phone = is_phone(nd, onion)
+    nd.settings["my_devices"] = [x for x in devices(nd) if x != onion]
+    nd.settings["my_phones"] = [x for x in phones(nd) if x != onion]
+    nd.save_settings()
+    return phone
+
+
+async def _bye(nd, onion, phone):
+    import asyncio
+    try:
+        p = await nd._peer_for(onion)
+        if p is not None:
+            await p.send({"t": "devunpair"})
+            await asyncio.sleep(0.3)
+    finally:
+        if phone:
+            nd.remove_friend(onion)
+
+
+def unlink(nd, onion):
+    """Кнопка «Отвязать»: сказать устройству (если оно в сети) и забыть его."""
+    phone = drop_device(nd, onion)
+    nd.call(_bye, nd, onion, phone)
 
 
 def pair_code(nd) -> str:
@@ -46,6 +88,13 @@ def pair_code(nd) -> str:
     nd.settings["sync_pair"] = {"token": tok, "until": time.time() + PAIR_TTL}
     nd.save_settings()
     return f"ECHOES-SYNC {nd.code} {tok}"
+
+
+def phone_code(nd) -> str:
+    """Текст QR-кода: тот же одноразовый код + адреса этого ПК в домашней сети. Всё заглавными — QR мельче не станет."""
+    from net_direct import is_private
+    lan = [f"{ip}:{port}" for ip, port in (nd.__dict__.get("direct_cands") or []) if ":" not in ip and is_private(ip)]
+    return " ".join([pair_code(nd)] + lan[:3]).upper()
 
 
 def pair_ok(nd, token) -> bool:
@@ -59,8 +108,8 @@ def pair_ok(nd, token) -> bool:
 
 def parse(text) -> tuple:
     parts = str(text or "").strip().split()
-    if len(parts) == 3 and parts[0].upper() == "ECHOES-SYNC":
-        return parts[1], parts[2]
+    if len(parts) >= 3 and parts[0].upper() == "ECHOES-SYNC":
+        return parts[1].lower(), parts[2].lower()
     return "", ""
 
 
@@ -77,8 +126,10 @@ class DevSync(QObject):
         super().__init__(net)
         self.net = net
         self._sent = {}                                        # onion → когда слали снимок
+        self._got = {}                                         # телефон → что у него уже есть (см. _phone_send)
+        self._n = 0
         self.t = QTimer(self)
-        self.t.setInterval(60000)
+        self.t.setInterval(20000)
         self.t.timeout.connect(self.tick)
         self.t.start()
 
@@ -94,7 +145,8 @@ class DevSync(QObject):
     def _syncable(self) -> dict:
         from yamusic_theme import AUTO_PLAYLISTS
         return {n: p for n, p in self.win.playlists.items()
-                if n not in AUTO_PLAYLISTS and isinstance(p, dict) and not p.get("shared")}
+                if n not in AUTO_PLAYLISTS and isinstance(p, dict) and not p.get("shared")
+                and not str(n).startswith("\u2063")}           # служебные очереди (main.HIDDEN_PL)
 
     def _prof(self) -> dict:
         p = self.win.profile or {}
@@ -147,6 +199,8 @@ class DevSync(QObject):
                 for x in tr:
                     x.pop("thumb_url", None)
                 pls[n] = {"ts": e["ts"], "init": bool(e.get("init")), "tracks": tr}
+                if len(cur[n].get("tracks") or []) > MAX_TRACKS:
+                    pls[n]["cut"] = True                       # телефон не станет присылать обрезанный список назад
         out = {"t": "devsync", "pls": pls}
         if not st["prof"].get("init"):
             out["prof"] = dict(self._prof(), ts=st["prof"]["ts"])
@@ -154,9 +208,34 @@ class DevSync(QObject):
             out["deco"] = {"ts": st["deco"]["ts"], "d": self._deco()}
         return out
 
+    def _phone_send(self, nd, o, snap):
+        """Телефону — только то, чего у него нет: через релеи каждый раз гонять все плейлисты нельзя.
+        «sh» — отпечаток всего снимка: телефон называет его при подключении, и если он другой, шлём всё заново.
+        Ник и оформление уходят, даже если их не меняли: иначе телефону нечего показать."""
+        got = self._got.setdefault(o, {"sh": "", "pls": {}, "x": {}})
+        full = dict({k: v for k, v in snap.items() if k != "pls"}, prof0=self._prof(), deco0=self._deco())
+        ver = {n: [e.get("ts"), bool(e.get("init")), bool(e.get("del"))] for n, e in snap["pls"].items()}
+        x = {k: _h(v) for k, v in full.items()}
+        sh = _h([ver, x])
+        if got["sh"] == sh:
+            return
+        out = {k: v for k, v in full.items() if k == "t" or got["x"].get(k) != x[k]}
+        out["pls"] = {n: e for n, e in snap["pls"].items() if got["pls"].get(n) != ver[n]}
+        out["sh"] = sh
+        self._got[o] = {"sh": sh, "pls": ver, "x": x}
+        nd.call(nd.quiz_send, o, out)
+
+    def phone_has(self, o, sh):
+        """Телефон назвал отпечаток последнего снимка, который дошёл. Не совпал с нашим — начать с полного."""
+        if (self._got.get(o) or {}).get("sh") != sh:
+            self._got.pop(o, None)
+            st = self.state().setdefault("phones", {}).get(o) or {}
+            if sh and st.get("sh") == sh:                      # ПК перезапускали: что ушло в прошлый раз, записано
+                self._got[o] = {"sh": sh, "pls": dict(st["pls"]), "x": dict(st["x"])}
+
     # ── отправка ── #
 
-    def send_all(self, force=False):
+    def send_all(self, force=False, only_phones=False):
         nd = self.net.node
         if nd is None or not self.net.running():
             return
@@ -164,7 +243,12 @@ class DevSync(QObject):
         for o in devices(nd):
             if not self.net._online(o):
                 continue
-            if not force and time.time() - self._sent.get(o, 0) < 25:
+            if is_phone(nd, o):
+                snap = snap or self.snapshot()
+                self._phone_send(nd, o, snap)
+                self.state().setdefault("phones", {})[o] = self._got[o]
+                continue
+            if only_phones or not force and time.time() - self._sent.get(o, 0) < 25:
                 continue
             snap = snap or self.snapshot()
             self._sent[o] = time.time()
@@ -173,6 +257,14 @@ class DevSync(QObject):
     def tick(self):
         nd = self.net.node
         if nd is None or not devices(nd):
+            return
+        self._n += 1
+        if self._n % 3:                                        # раз в 20 с — только телефоны, остальное раз в минуту
+            if any(self.net._online(o) for o in phones(nd)):
+                if self.detect():
+                    self.send_all(force=True)
+                else:
+                    self.send_all(only_phones=True)
             return
         changed = self.detect()
         self.send_all(force=changed)
@@ -185,6 +277,9 @@ class DevSync(QObject):
         nd = self.net.node
         if nd is not None and is_device(nd, onion):
             QTimer.singleShot(1500, lambda: self.send_all())
+            if not is_phone(nd, onion):                        # телефон спросит сам, как только свяжется
+                import net_handoff
+                QTimer.singleShot(2500, lambda: net_handoff.get(self.net).tell(onion))
 
     # ── приём ── #
 
@@ -192,7 +287,15 @@ class DevSync(QObject):
         import net_music
         import stream_core
         out = []
+        have = {}                                              # уже известные треки — как есть: с обложкой и ссылкой
+        for p in self._syncable().values():
+            for t in p.get("tracks") or []:
+                have.setdefault(_tk(t), t)
         for m in metas:
+            known = have.get(_tk(m))
+            if known is not None:
+                out.append(dict(known))
+                continue
             _i, local = net_music.library_match(self.win, m)
             out.append(dict(local) if local is not None else stream_core.make_track(m))
         return out
@@ -284,6 +387,7 @@ class DevSync(QObject):
         if done:
             try:
                 sh = self.net.shell
+                sh._liked_cache = None                         # сердечки у треков — по новым спискам
                 sh.refresh_sidebar()
             except Exception:                                  # noqa: BLE001
                 pass
@@ -298,22 +402,44 @@ def on_message(net, data):
         return
     if m.get("t") == "devpair":
         if pair_ok(nd, str(m.get("token") or "")):
-            add_device(nd, o)
+            add_device(nd, o, phone=m.get("dev") == "phone")
             net.toast("Устройство привязано — синхронизация пошла")
             QTimer.singleShot(500, lambda: get(net).send_all(force=True))
         return
-    if not is_device(nd, o):
+    if m.get("t") == "devunpair":                              # отвязали на той стороне
+        if is_device(nd, o):
+            name = (nd.store.contact(o) or {}).get("name") or "Устройство"
+            if drop_device(nd, o):
+                nd.call(nd.remove_friend, o)
+            net.toast(f"{name}: отвязано")
+            net._fill_net()
         return
+    if not is_device(nd, o):
+        if m.get("t") == "devsync":
+            nd.call(nd.quiz_send, o, {"t": "devunpair"})
+        return
+    import net_handoff
+    if "now" in m or m.get("take"):                            # что играет на том устройстве (net_handoff)
+        net_handoff.get(net).got(o, m)
     done = get(net).apply(m)
+    if m.get("ack"):                                           # телефон: «получено» и, если отстал, свежий снимок
+        ds = get(net)
+        if "have" in m:
+            ds.phone_has(o, str(m.get("have") or ""))
+        nd.call(nd.quiz_send, o, {"t": "devsync", "pls": {}, "ack": m["ack"]})
+        ds.send_all(only_phones=True)
+        net_handoff.get(net).tell(o)
     if done:                                                   # ответить своим состоянием — сойдёмся быстрее
         QTimer.singleShot(300, lambda: get(net).send_all(force=True))
-        net.toast("Синхронизация с вашим ПК: " + ", ".join(done[:4]) + ("…" if len(done) > 4 else ""))
+        net.toast(("Синхронизация с телефоном: " if is_phone(nd, o) else "Синхронизация с вашим ПК: ") + ", ".join(done[:4]) + ("…" if len(done) > 4 else ""))
 
 
 def get(net) -> DevSync:
     ds = getattr(net, "_devsync", None)
     if ds is None:
         ds = net._devsync = DevSync(net)
+        import net_handoff
+        net_handoff.get(net)
     return ds
 
 
@@ -336,14 +462,86 @@ def join(net, text) -> str:
     return "Привязка отправлена — как только оба ПК в сети, начнётся синхронизация"
 
 
+def phone_box(net):
+    """«Привязать телефон»: QR-код на 10 минут. Страница настроек может перестроиться — код остаётся тем же."""
+    from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+    from net_page import accent_btn, ghost_btn, lbl
+    nd = net.node
+    box = QWidget()
+    bv = QVBoxLayout(box)
+    bv.setContentsMargins(0, 0, 0, 0)
+    text = net.__dict__.get("_phone_qr") or ""
+
+    def left() -> int:
+        sp = nd.settings.get("sync_pair") or {}
+        return int(float(sp.get("until") or 0) - time.time()) if sp.get("token") == parse(text)[1] else 0
+
+    if text and left() > 0:
+        import qr_mini
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        pic = QLabel()
+        pic.setPixmap(qr_mini.pixmap(text, 240))
+        pic.setObjectName("PhoneQr")
+        row.addWidget(pic)
+        col = QVBoxLayout()
+        col.addStretch(1)
+        col.addWidget(lbl("Привязка телефона", "NetName"))
+        col.addWidget(lbl("В Echoes на телефоне: Настройки → Связь с ПК → Сканировать QR. "
+                          "Код одноразовый, никому его не показывайте.", "YaSub", wrap=True))
+        clock = lbl("", "YaSub")
+        col.addWidget(clock)
+        hide = ghost_btn("Скрыть код")
+
+        def close(_=False):
+            if left() > 0:
+                nd.settings.pop("sync_pair", None)             # спрятанный код больше не действует
+                nd.save_settings()
+            net._phone_qr = ""
+            net._fill_net()
+        hide.clicked.connect(close)
+        col.addWidget(hide)
+        col.addStretch(1)
+        row.addLayout(col, 1)
+        bv.addLayout(row)
+        t = QTimer(box)
+
+        def tick():
+            s = left()
+            if s <= 0:                                         # телефон привязался или время вышло
+                t.stop()
+                net._phone_qr = ""
+                QTimer.singleShot(0, net._fill_net)
+                return
+            clock.setText(f"Действует ещё {s // 60}:{s % 60:02d}")
+        t.timeout.connect(tick)
+        t.start(1000)
+        tick()
+        return box
+    b = accent_btn("Привязать телефон (QR-код)")
+
+    def do_qr(_=False):
+        if not net.running():
+            net.toast("Сначала включите Echoes.NET")
+            return
+        net._phone_qr = phone_code(nd)
+        net._fill_net()
+    b.clicked.connect(do_qr)
+    row = QHBoxLayout()
+    row.addWidget(b)
+    row.addStretch(1)
+    bv.addLayout(row)
+    return box
+
+
 def settings_card(net):
     from PyQt6.QtWidgets import QApplication, QHBoxLayout, QInputDialog, QLineEdit
     from net_page import accent_btn, card, ghost_btn, lbl
     nd = net.node
     f, v = card()
     v.addWidget(lbl("МОИ УСТРОЙСТВА (СИНХРОНИЗАЦИЯ)", "Section"))
-    v.addWidget(lbl("Плейлисты, «Мне нравится», ник и оформление профиля — одинаковые на всех ваших ПК. "
-                    "Без облака: напрямую через Echoes.NET, когда оба ПК в сети.", "YaSub", wrap=True))
+    v.addWidget(lbl("Плейлисты, «Мне нравится», ник и оформление профиля — одинаковые на ваших ПК и телефоне. "
+                    "Без облака: напрямую через Echoes.NET, когда оба устройства в сети.", "YaSub", wrap=True))
     for o in devices(nd):
         c = nd.store.contact(o) or {}
         on = net._online(o)
@@ -363,18 +561,22 @@ def settings_card(net):
             net.toast("Лента для устройства " + ("выключена" if on else "включена"))
             QTimer.singleShot(150, net._fill_net)
         fb.clicked.connect(toggle_feed)
-        h.addWidget(fb)
+        if not is_phone(nd, o):                                # в телефонном Echoes ленты нет
+            h.addWidget(fb)
+        else:
+            fb.deleteLater()
         un = ghost_btn("Отвязать")
 
-        def unlink(_=False, o=o):
-            nd.settings["my_devices"] = [x for x in devices(nd) if x != o]
-            nd.save_settings()
-            net._fill_net()
-        un.clicked.connect(unlink)
+        def do_unlink(_=False, o=o):
+            unlink(nd, o)
+            net.toast("Устройство отвязано")
+            QTimer.singleShot(400, net._fill_net)
+        un.clicked.connect(do_unlink)
         h.addWidget(un)
         v.addLayout(h)
+    v.addWidget(phone_box(net))
     h = QHBoxLayout()
-    show = accent_btn("Показать код для другого ПК")
+    show = ghost_btn("Показать код для другого ПК")
     code_lbl = QLineEdit()
     code_lbl.setReadOnly(True)
     code_lbl.hide()

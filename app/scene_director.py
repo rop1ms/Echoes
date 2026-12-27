@@ -194,8 +194,7 @@ def sound_from_samples(samples, sr):
     energy = _scale(rms)
     bass = _scale(bass)
     peak = np.maximum(0, np.diff(bass, prepend=bass[0])) * .50 + _scale(flux) * .75
-    from scipy.ndimage import median_filter
-    from scipy.signal import find_peaks
+    from light_dsp import find_peaks, median_filter            # без SciPy: она держала бы ~70 МБ до выхода
     floor = median_filter(peak, size=25)
     hits, _ = find_peaks(peak, height=np.maximum(.31, floor + .18), prominence=.14, distance=8)
     # Smooth over two seconds, then detect changes between adjacent two-second phrases.

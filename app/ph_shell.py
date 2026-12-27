@@ -46,7 +46,7 @@ import ph_widgets as pw
 
 # меню Echoes в панели «планеты»: ключ страницы YaShell, подпись, значок Lucide
 PLANET_MENU = (("wave", "Моя волна", "waves-horizontal"), ("foryou", "Для вас", "sparkles"),
-               ("albums", "Альбомы", "disc-3"), ("follows", "Подписки", "user-plus"),
+               ("albums", "Альбомы", "disc-3"), ("pocket", "Плеер", "smartphone"), ("follows", "Подписки", "user-plus"),
                ("tierlist", "Тирлист", "chart-column"), ("duel", "Дуэль", "flag"),
                ("search", "Поиск", "search"), ("profile", "Профиль", "user-round"))
 # Echoes.NET — отдельно от разделов: своя кнопка с землёй в верхней полосе и своя панель
@@ -54,7 +54,7 @@ PLANET_KEYS = {k for k, _t, _i in PLANET_MENU} | {"artist"}
 # панели справа: ключ → (кикер, заголовок)
 DRAWERS = {"collection": ("Library", "Библиотека"), "playlist": ("Playlist", "Плейлист"),
            "queue": ("Queue", "Очередь"), "settings": ("Settings", "Настройки")}
-PLANET_TITLES = {"wave": "Моя волна", "foryou": "Для вас и тренды", "albums": "Альбомы", "follows": "Подписки",
+PLANET_TITLES = {"wave": "Моя волна", "foryou": "Для вас и тренды", "albums": "Альбомы", "follows": "Подписки", "pocket": "Плеер",
                  "tierlist": "Тирлист музыки", "duel": "Дуэль треков", "net": "Echoes.NET", "search": "Поиск",
                  "profile": "Профиль", "artist": "Исполнитель"}
 # кнопки прежней страницы текста → значки в шапке «ТЕКСТ»: (кнопка оболочки, значок, подсказка)
@@ -1498,9 +1498,11 @@ class PhOverlay(QWidget):
         self.b_close.clicked.connect(lambda: lay.close_overlay())
         head.addWidget(self.b_close, 0, Qt.AlignmentFlag.AlignTop)
         pv.addLayout(head)
-        self.menu = pw.PhSegments([(k, t, i) for k, t, i in PLANET_MENU])
-        self.menu.changed.connect(lambda k: lay.shell.show_page(k))
-        pv.addWidget(self.menu)
+        self.menu = None
+        self._menu_lay = QVBoxLayout()
+        self._menu_lay.setContentsMargins(0, 0, 0, 0)
+        pv.addLayout(self._menu_lay)
+        self.build_menu(lay)
         self.set_tabs = pw.PhSegments([("phantom", "Phantom", "sparkles"), ("echoes", "Echoes — все настройки",
                                                                              "settings")])
         self.set_tabs.changed.connect(self._settings_switch)
@@ -1512,10 +1514,27 @@ class PhOverlay(QWidget):
         self._body_lay = QVBoxLayout(self.body)
         self._body_lay.setContentsMargins(0, 0, 0, 0)
         pv.addWidget(self.body, 1)
+        import ph_minibar                                      # играющий трек, перемотка и кнопки — внизу меню
+        self.bar_line = pw.PhHairline()
+        pv.addWidget(self.bar_line)
+        self.bar = ph_minibar.PhMiniBar(lay)
+        pv.addWidget(self.bar)
         self.hide()
         self._esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         self._esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._esc.activated.connect(lambda: lay.close_overlay())
+
+    def build_menu(self, lay):
+        """Вкладки разделов; «Плеер» — только у тех, у кого он есть (Настройки → Медиатека)."""
+        from pocket_page import enabled
+        old, on = self.menu, enabled(lay.win)
+        self.menu = pw.PhSegments([(k, t, i) for k, t, i in PLANET_MENU if k != "pocket" or on])
+        self.menu.changed.connect(lambda k: lay.shell.show_page(k))
+        self._menu_lay.addWidget(self.menu)
+        if old is not None:
+            self.menu.setVisible(not old.isHidden())
+            old.hide()
+            old.deleteLater()
 
     def set_content(self, w: QWidget):
         if w.parentWidget() is not self.body:
@@ -1587,6 +1606,7 @@ class PhOverlay(QWidget):
         lay.set_under_visible(True)
         self._scrim = self._make_scrim()
         self._dir = 1
+        self.bar.sync()
         self.show()
         self.raise_()
         self._start(ph.duration(ph.DUR_BASE + 40))
@@ -2055,6 +2075,8 @@ class PhantomLayout(QObject):
         self.phs = ph_panels.ph_settings(win)
         ph.configure(card_opacity=self.phs["card_opacity"], ui_scale=self.phs["ui_scale"],
                      effects=self.phs["effects"], motion=self.phs["motion"])
+        import ya_wave
+        ya_wave.set_glow(self.phs["wave_glow"])
         self.ready = False
         self._panels: dict = {}
         # ── прежние кнопки и плеер: живут, но не видны ── #
@@ -2268,13 +2290,20 @@ class PhantomLayout(QObject):
     # ── панели ── #
     def open_planet(self):
         sh = self.shell
-        if self.overlay.is_open() and self.overlay.kind == "planet":
+        if self.overlay.is_open() and self.overlay.kind == "planet" and sh.__dict__.get("_zone") == "menu":
             self.close_overlay()
+            return
+        if self.overlay.is_open():
+            sh.save_place()                                    # ушли из плейлиста кнопкой меню — запомнить место
+        if sh.restore_last("menu"):                            # раздел, артист — ровно где были
             return
         key = self.win.settings.get("ph_planet", "foryou")
         if key not in PLANET_KEYS:
             key = "foryou"
         sh.show_page(key)
+
+    def menu_changed(self):
+        self.overlay.build_menu(self)
 
     def open_shop(self):
         self._ensure_shop()
@@ -2294,9 +2323,13 @@ class PhantomLayout(QObject):
             self._ensure_shop()
         ov = self.overlay
         cur = self.shell._cur_page
-        if ov.is_open() and (cur == key or (key == "collection" and cur == "playlist")):
+        if ov.is_open() and (cur == key or (key == "collection" and cur == "playlist"
+                                            and self.shell.__dict__.get("_zone") == "collection")):
             self.close_overlay()
-        else:
+            return
+        if ov.is_open():
+            self.shell.save_place()
+        if key != "collection" or not self.shell.restore_last("collection"):
             self.shell.show_page(key)
 
     def page_shown(self, key: str):
@@ -2365,6 +2398,7 @@ class PhantomLayout(QObject):
                     L.request_close()
         except Exception as e:                                 # noqa: BLE001
             print("[ph] embedded:", e)
+        self.shell.save_place()
         self.overlay.close(instant)
         self.top.sync_checked(None)
 
@@ -2394,6 +2428,7 @@ class PhantomLayout(QObject):
 
     def track_changed(self, t):
         self.player.set_track(t)
+        self.overlay.bar.set_track(t)
         path = str((t or {}).get("cover", "") or "")
         side = int(max(self.cover.width(), self.cover.height()) * max(1.0, self.cover.devicePixelRatioF()))
         self._cover_for = t
@@ -2416,6 +2451,7 @@ class PhantomLayout(QObject):
         t = self._cover_for
         self.cover.set_track(t)
         self.cover.set_image(img, _title(t) if t else "", _artist(t) if t else "")
+        self.overlay.bar.set_cover(img)
         if self.phs.get("bg_cover"):                           # фон — обложка трека, с перетеканием цветов
             self.bg.set_cover(img, self._bg_fallback())
         self.refresh_cover_media()
@@ -2423,6 +2459,8 @@ class PhantomLayout(QObject):
 
     def tick(self, playing: bool, pos: float, dur: float):
         self.player.tick(playing, pos, dur)
+        if self.overlay.is_open():
+            self.overlay.bar.tick(playing, pos, dur)
         self.cover.set_playing(playing)
         now = time.monotonic()
         if now - self.__dict__.get("_slow_t", 0.0) >= 1.0:   # раз в секунду: виджеты, «Далее», значки текста
@@ -2710,6 +2748,13 @@ class PhantomLayout(QObject):
                 m = ph.px(10)
                 if self.left_area().adjusted(-m, -m, m, m).contains(lp):
                     self._hold.start()
+        elif t == QEvent.Type.MouseButtonPress and ev.button() in (Qt.MouseButton.BackButton,
+                                                                   Qt.MouseButton.ForwardButton):
+            # боковые кнопки мыши — «назад» и «вперёд» по страницам меню (над списком — тоже)
+            if isinstance(obj, QWidget) and self.overlay.is_open() and obj.window() is self.win:
+                sh = self.shell
+                (sh.go_back if ev.button() == Qt.MouseButton.BackButton else sh.go_forward)()
+                return True
         elif t == QEvent.Type.MouseButtonRelease and ev.button() == Qt.MouseButton.MiddleButton:
             self._hold.stop()
         return False
@@ -2729,8 +2774,8 @@ def install_event_hooks(shell):
 
     class _F(QObject):
         def eventFilter(self, obj, ev):
+            lay = shell.__dict__.get("ph")
             if ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape:
-                lay = shell.__dict__.get("ph")
                 if lay is not None and lay.overlay.is_open():
                     lay.close_overlay()
                     return True

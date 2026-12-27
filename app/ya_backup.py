@@ -23,7 +23,7 @@ PENDING = "restore_pending.zip"
 MANIFEST = "echoes_backup.json"
 SKIP_DIRS = {"covers", "net_cache", "wave_cache", "noise_cache", "ui_cache", "dj_cache", "clips", "import",
              "avatars_cache", "stream_heads", "__pycache__", "emoji"}
-SKIP_FILES = {PENDING, "playlists.before-auto-cleanup.json"}
+SKIP_FILES = {PENDING, "playlists.before-auto-cleanup.json", "yandex_account.bin"}
 
 
 def _walk(root: Path, themes=True, chat_files=False):

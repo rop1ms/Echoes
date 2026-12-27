@@ -195,6 +195,7 @@ class PhBackground(QWidget):
         self._image_sat = .48                   # насыщенность размытой картинки (у обложки — ярче)
         self._fade_from = QPixmap()             # прежний неподвижный слой, пока растворяется
         self._fade_t0 = 0.0
+        self._fade_at = 1.0                     # фаза растворения, одна на весь кадр (ставит _fade_tick)
         self._fade_timer = FrameTimer(self)
         self._fade_timer.setInterval(FADE_TICK_MS)
         self._fade_timer.timeout.connect(self._fade_tick)
@@ -309,6 +310,7 @@ class PhBackground(QWidget):
             self._fade_from = QPixmap()
             return
         self._fade_from = QPixmap(self._static)
+        self._fade_at = 0.0
         self._fade_t0 = time.perf_counter()
         if not self._fade_timer.isActive():
             self._fade_timer.start()
@@ -319,6 +321,7 @@ class PhBackground(QWidget):
         return min(1.0, (time.perf_counter() - self._fade_t0) * 1000 / FADE_MS)
 
     def _fade_tick(self):
+        self._fade_at = self._fade_k()
         fading = not self._fade_from.isNull() and self._fade_k() < 1.0 and self.animating()
         if not fading:
             self._fade_from = QPixmap()
@@ -656,8 +659,8 @@ class PhBackground(QWidget):
             p.drawPixmap(0, 0, src)
         old = self._fade_from
         if not old.isNull():
-            k = self._fade_k()
-            if k < 1.0:                                        # прежняя картинка тает поверх новой
+            k = self._fade_at                                  # не «сейчас»: текст перерисовывает свою область чаще
+            if k < 1.0:                                        # всего фона, и по её краю был виден шов. Прежняя картинка тает поверх новой
                 p.setOpacity(1.0 - k * k * (3 - 2 * k))
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
                 p.drawPixmap(QRectF(self.rect()), old, QRectF(old.rect()))

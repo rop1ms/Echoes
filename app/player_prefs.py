@@ -708,6 +708,11 @@ def install(win):
     sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
     sc.activated.connect(lambda: open_dialog(win))
     win._prefs = {"keys": keys, "lock": lock, "open": sc}
+    try:
+        import gamepad
+        gamepad.install(win)
+    except Exception as e:                                 # noqa: BLE001
+        print("[gamepad]", e)
     win.open_player_prefs = lambda: open_dialog(win)
     s = win.settings.get("win_size")
     if s and win.settings.get("win_aspect", "free") != "free":

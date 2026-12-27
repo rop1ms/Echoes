@@ -3723,3 +3723,358 @@ EXACT.update({
     'Первые секунды песен, чтобы они включались сразу. Сохранятся заново при прослушивании.':
         'The first seconds of songs, so they start right away. Saved again as you listen.',
 })
+
+# привязка телефона по QR (net_devsync)
+EXACT.update({
+    'Плейлисты, «Мне нравится», ник и оформление профиля — одинаковые на ваших ПК и телефоне. Без облака: напрямую через Echoes.NET, когда оба устройства в сети.':
+        'Playlists, Liked, nickname and profile look are the same on your PCs and phone. No cloud: directly over Echoes.NET while both devices are online.',
+    'Привязать телефон (QR-код)': 'Link a phone (QR code)',
+    'Привязка телефона': 'Linking a phone',
+    'В Echoes на телефоне: Настройки → Связь с ПК → Сканировать QR. Код одноразовый, никому его не показывайте.':
+        'In Echoes on the phone: Settings → PC link → Scan QR. The code works once; do not show it to anyone.',
+    'Скрыть код': 'Hide code',
+    'Сначала включите Echoes.NET': 'Turn on Echoes.NET first',
+})
+TEMPLATES.update({
+    'Действует ещё {0}:{1}': 'Valid for {0}:{1}',
+    'Синхронизация с телефоном: {0}': 'Synced with phone: {0}',
+    '{0}: отвязано': '{0}: unlinked',
+})
+
+
+# ── полоска плеера, импорт с Яндекса, геймпад, «Моя волна» ──
+EXACT.update({
+    'Геймпад Xbox (XInput)': 'Xbox gamepad (XInput)',
+    'Геймпад': 'Gamepad',
+    'Нажмите поле, затем кнопки на геймпаде — хоть одну, хоть несколько вместе. Подержите дольше — назначится '
+    'удержание. «В играх» действует, пока впереди игра: она тоже видит эти нажатия, поэтому берите сочетания, '
+    'которые в ней ничего не делают.':
+        'Click a field, then press gamepad buttons — one or several together. Keep them pressed longer to assign a '
+        'hold. “In games” applies while a game is in front: the game sees these presses too, so choose combinations '
+        'that do nothing in it.',
+    'Геймпад не подключён': 'No gamepad connected',
+    'В играх': 'In games',
+    'Нажмите кнопки…': 'Press buttons…',
+    'Назначить': 'Assign',
+    'Без кнопки': 'No button',
+    'Готовый набор': 'Ready-made set',
+    'Убрать всё': 'Clear all',
+    'L3 + ← → — треки, L3 + ↑ ↓ — громкость, L3 + A — пауза, L3 + Y — нравится':
+        'L3 + ← → — tracks, L3 + ↑ ↓ — volume, L3 + A — pause, L3 + Y — like',
+    'Дополнительные кнопки (R4, L4, PR, PL) и геймпады PlayStation заработают с SDL3.dll в папке плеера.':
+        'Extra buttons (R4, L4, PR, PL) and PlayStation gamepads need SDL3.dll in the player folder.',
+    'Свернуть меню — к плееру': 'Collapse the menu — back to the player',
+    'Выключить / включить звук': 'Mute / unmute',
+    'Свечение «Моей волны»': '“My Wave” glow',
+    'Кислота': 'Acid',
+    'Цвет обложки': 'Cover colour',
+    'Белое': 'White',
+    'Яндекс Музыка не отдала список плейлистов: профиль закрыт или его нет':
+        'Yandex Music did not return the playlists: the profile is private or does not exist',
+    'Не получилось обновить: сервис не ответил или плейлист закрыт':
+        'Could not refresh: the service did not respond or the playlist is private',
+    'Обновить плейлист': 'Refresh playlist',
+    'Обновлять раз в день': 'Refresh once a day',
+    'Связать с плейлистом': 'Link to a playlist',
+    'Ссылка на открытый плейлист (Яндекс Музыка, Spotify, VK, SoundCloud, YouTube…):':
+        'Link to a public playlist (Yandex Music, Spotify, VK, SoundCloud, YouTube…):',
+    'Эта ссылка не похожа на плейлист': 'This link does not look like a playlist',
+    'Обновлять по ссылке (Яндекс, Spotify…)': 'Refresh from a link (Yandex, Spotify…)',
+    'Все треки уже в «Мне нравится»': 'All tracks are already liked',
+    'Лайкнуть все треки': 'Like all tracks',
+    'Отменить «Лайкнуть все»': 'Undo “Like all”',
+    'Добавить и слушать онлайн': 'Add and stream online',
+    'Поставить лайк всем трекам': 'Like all tracks',
+    'Раз в день добавлять новые треки': 'Add new tracks once a day',
+})
+TEMPLATES.update({
+    '{0} (держать)': '{0} (hold)',
+    'Это сочетание снято с действия «{0}».': 'This combination was removed from “{0}”.',
+    'Обновляю «{0}»…': 'Refreshing “{0}”…',
+    '«{0}»: новых треков — {1}': '“{0}”: new tracks — {1}',
+    '«{0}»: новых треков нет': '“{0}”: no new tracks',
+    '«{0}» обновлён, новых треков — {1}': '“{0}” refreshed, new tracks — {1}',
+    'Обновить из {0}': 'Refresh from {0}',
+    'Обновить: {0}': 'Refresh: {0}',
+    'Лайков поставлено: {0}': 'Tracks liked: {0}',
+    'Лайков снято: {0}': 'Likes removed: {0}',
+    'Исполнитель: {0}': 'Artist: {0}',
+    'Альбом: {0}': 'Album: {0}',
+})
+
+# запасные источники онлайн-треков, «Не та версия» (wrong_version), «Продолжить с …?» (net_handoff)
+EXACT.update({
+    'Не та версия…': 'Wrong version…',
+    'Не та версия': 'Wrong version',
+    'Выберите правильную запись — она включится и запомнится за этим треком.':
+        'Pick the right recording: it starts playing and is remembered for this track.',
+    'Ищу другие записи…': 'Looking for other recordings…',
+    'Подбирать автоматически': 'Pick automatically',
+    'Нет связи с сервисами — попробуйте позже.': 'Cannot reach the services. Try again later.',
+    'Других записей не нашлось.': 'No other recordings found.',
+    'играет сейчас': 'playing now',
+    'Запомнил эту версию': 'This version is remembered',
+    'Версию снова подбираю сам': 'Picking the version automatically again',
+    'Этот источник не играет — беру другой…': 'This source does not play. Trying another one…',
+    'нет связи с сервисом': 'cannot reach the service',
+    'такого трека в сети не нашлось': 'this track was not found online',
+    'трек закрыт возрастным ограничением': 'the track is age-restricted',
+    'трек удалён или закрыт для нас': 'the track was removed or is not available',
+    'сервис временно не отвечает плееру': 'the service is temporarily not answering the player',
+    'доступен только отрывок': 'only a preview is available',
+    'сервис не отдал звук': 'the service did not return audio',
+    'Продолжить с другого устройства': 'Continue from another device',
+    'музыка, которую вы слушали на своём телефоне или втором ПК': 'music you were playing on your phone or second PC',
+    'Своё устройство': 'Your device',
+    'На других устройствах продолжать нечего': 'Nothing to continue on your other devices',
+})
+TEMPLATES.update({
+    'Продолжить с {0}?': 'Continue from {0}?',
+    'Музыка продолжилась на другом устройстве: {0}': 'Music continued on another device: {0}',
+})
+
+# обрезка трека (track_trim, trim_ui)
+EXACT.update({
+    'Обрезать…': 'Trim…',
+    'Обрезать… (сначала скачайте трек)': 'Trim… (download the track first)',
+    'Обрезать трек': 'Trim track',
+    'Вернуть до обрезки': 'Restore the untrimmed track',
+    'Трек снова целый': 'The track is whole again',
+    'Слушать кусок': 'Play selection',
+    'Слушать конец': 'Play the ending',
+    'Последние три секунды куска': 'The last three seconds of the selection',
+    'Стоп': 'Stop',
+    'Начало': 'Start',
+    'Конец': 'End',
+    'На 0,1 секунды': 'By 0.1 seconds',
+    'Название копии': 'Copy title',
+    'Сохранить как копию': 'Save as a copy',
+    'Заменить трек': 'Replace track',
+    'Прежний трек сохранится, вернуть его можно в меню трека': 'The original is kept; restore it from the track menu',
+    'Двигайте ручки по краям волны. Щелчок по волне включает с этого места.':
+        'Drag the handles at the edges of the waveform. Click the waveform to play from there.',
+    'Обрезаю…': 'Trimming…',
+    'Сохраняю копию…': 'Saving a copy…',
+    'Возвращаю…': 'Restoring…',
+    'Трек обрезан. Вернуть можно в меню трека: «Вернуть до обрезки»':
+        'Track trimmed. To undo, use “Restore the untrimmed track” in the track menu',
+})
+TEMPLATES.update({
+    'Останется {0} из {1}': '{0} of {1} will remain',
+    'Не получилось: {0}': 'It did not work: {0}',
+    'Не удалось вернуть: {0}': 'Could not restore: {0}',
+    'Копия в коллекции: {0}': 'Copy added to the library: {0}',
+})
+
+
+# раздел «Плеер» (pocket_page): маленький плеер и его карта
+EXACT.update({
+    'Маленький плеер': 'Pocket player',
+    'Телефон с ECHOES Lite и картой памяти: раздел «Плеер» рядом с альбомами и подписками':
+        'A phone with ECHOES Lite and a memory card: a "Player" section next to Albums and Following',
+    'У меня есть': 'I have one',
+    'Убрать раздел': 'Remove section',
+    'Плеер': 'Player',
+    'Музыка': 'Music',
+    'Артисты': 'Artists',
+    'Треки': 'Tracks',
+    'На карте': 'On the card',
+    'Изменения': 'Changes',
+    'Дневник': 'Diary',
+    'Картинка встанет на весь экран ожидания телефона, надпись — под часами. Нужен ECHOES Lite 3.4: выключить надпись или сменить картинку можно и в нём самом.': "The picture fills the phone's lock screen, the text goes under the clock. Needs ECHOES Lite 3.4, where you can also turn the text off or change the picture.",
+    'Записать на карту': 'Write to card',
+    'Убрать с карты': 'Remove from card',
+    'Записываю…': 'Writing…',
+    'Записано. Верните карту в телефон, Lite сам заметит новую гравировку.': 'Done. Put the card back into the phone, Lite will notice the new engraving.',
+    'Гравировка с карты убрана.': 'Engraving removed from the card.',
+    'Не получилось записать: {0}': 'Could not write: {0}',
+    'карта отключилась': 'the card was disconnected',
+    'Тот же порядок, что в коллекции: меняется сразу и там, и здесь': 'Same order as in your collection: changes in both places',
+    'ECHOES Lite на телефон…': 'ECHOES Lite for the phone…',
+    'ECHOES Lite на телефон': 'ECHOES Lite for the phone',
+    'Плеер для старых Android: установщик на карту памяти или сразу по USB, инструкция и список телефонов': 'Player for old Androids: installer to a memory card or straight over USB, instructions and a list of phones',
+    'Какие телефоны': 'Which phones',
+    'С карты памяти': 'From memory card',
+    'По USB': 'Over USB',
+    'Скопировать на карту': 'Copy to card',
+    'Установить по USB': 'Install over USB',
+    'Скачать adb и установить': 'Download adb and install',
+    'Для установки по USB нужна программа adb. Её на компьютере нет: по кнопке ECHOES скачает её с сайта Google.': "Installing over USB needs the adb tool, which is not on this computer. The button downloads it from Google's site.",
+    'Установщика нет в этой сборке ECHOES.': 'This ECHOES build has no installer.',
+    'Копирую…': 'Copying…',
+    '{0} лежит на карте. Верните её в телефон и сделайте шаги 3 и 4.': '{0} is on the card. Put it back into the phone and do steps 3 and 4.',
+    'Скачиваю adb с сайта Google…': 'Downloading adb from Google…',
+    'в архиве Google не нашёлся adb': "adb was not found in Google's archive",
+    'Ищу телефон…': 'Looking for the phone…',
+    'Ставлю на {0}…': 'Installing on {0}…',
+    'телефон': 'phone',
+    'Готово: ECHOES Lite {0} стоит на {1} и уже открыт.': 'Done: ECHOES Lite {0} is installed on {1} and already open.',
+    '{0}: Android {1}. Lite идёт на Android 4.1–13': '{0}: Android {1}. Lite runs on Android 4.1–13',
+    'подключено несколько телефонов, оставьте один': 'several phones are connected, leave one',
+    'телефон не найден. Проверьте отладку, кабель и драйвер': 'phone not found. Check debugging, the cable and the driver',
+    'телефон не отвечает. Выньте кабель, вставьте снова и повторите': 'the phone does not respond. Replug the cable and try again',
+    'на экране телефона нажмите «ОК» в окне про отладку и повторите': 'tap OK in the debugging prompt on the phone and try again',
+    'телефон не ответил': 'the phone did not answer',
+    'этот процессор не подходит': 'this processor is not supported',
+    'Android на телефоне старше 4.1': "the phone's Android is older than 4.1",
+    'Android слишком новый для Lite': 'this Android is too new for Lite',
+    'на телефоне не хватает места': 'not enough space on the phone',
+    'на телефоне уже стоит версия новее': 'the phone already has a newer version',
+    'стоит Lite с другой подписью: удалите его с телефона и повторите': 'a Lite with a different signature is installed: remove it from the phone and try again',
+    'телефон запретил установку: разрешите «Установка через USB» в параметрах разработчика': 'the phone blocked the install: allow “Install via USB” in developer options',
+    'Нужен Android 4.1 или новее (до 13) и сенсорный экран от 240×320. Больше всего Lite подходит маленьким телефонам 2012–2014 годов с Android 4.1–4.4:': 'You need Android 4.1 or newer (up to 13) and a touch screen of at least 240×320. Lite suits small phones from 2012–2014 with Android 4.1–4.4 best:',
+    'Проверен на Galaxy Star S5282 (версия 3.1), остальные подходят по версии Android и экрану. Не пойдёт на Android 4.0 и старше, на Windows Phone и кнопочных телефонах без Android. Версию смотрите в телефоне: «Настройки» → «Об устройстве» → «Версия Android».': 'Tested on Galaxy Star S5282 (version 3.1); the others match by Android version and screen. It will not run on Android 4.0 and older, Windows Phone or keypad phones without Android. To see the version on the phone: Settings → About device → Android version.',
+    'Вставьте карту памяти телефона в компьютер и нажмите «Скопировать на карту».': "Insert the phone's memory card into the computer and press “Copy to card”.",
+    'Верните карту в телефон.': 'Put the card back into the phone.',
+    'На телефоне: «Настройки» → «Безопасность» → включите «Неизвестные источники». На Android 8 и новее разрешение спросят само при установке.': 'On the phone: Settings → Security → turn on “Unknown sources”. Android 8 and newer ask during the install.',
+    'Откройте «Мои файлы» (или «Диспетчер файлов») → карта памяти → нажмите на EchoesLite → «Установить».': 'Open My Files (or File manager) → memory card → tap EchoesLite → Install.',
+    'Старая версия обновится поверх, плейлисты и настройки останутся.': 'An older version is updated in place, playlists and settings stay.',
+    'Включите отладку. Android 4.1: «Настройки» → «Параметры разработчика» → «Отладка по USB». Android 4.2 и новее: сначала «Настройки» → «Об устройстве» и семь раз нажмите «Номер сборки», тогда появятся «Параметры разработчика».': 'Turn on debugging. Android 4.1: Settings → Developer options → USB debugging. Android 4.2 and newer: first Settings → About device and tap Build number seven times, then Developer options appear.',
+    'Подключите телефон кабелем micro-USB. Кабель нужен с передачей данных: многие умеют только заряжать.': 'Connect the phone with a micro-USB cable. It has to be a data cable: many can only charge.',
+    'Если на экране телефона появится «Разрешить отладку по USB?», отметьте «Всегда» и нажмите «ОК».': 'If the phone asks “Allow USB debugging?”, tick “Always” and tap OK.',
+    'Нажмите «Установить по USB». Когда закончите, отладку лучше выключить.': 'Press “Install over USB”. Turn debugging off when you are done.',
+    'Телефон не находится: поставьте USB-драйвер его производителя, возьмите другой кабель или другой порт. Если не выйдет, ставьте с карты памяти, так надёжнее.': "Phone not found: install the maker's USB driver, try another cable or port. If that fails, install from the memory card, it is more reliable.",
+    'Гравировка': 'Engraving',
+    'Ещё': 'More',
+    'Вся музыка': 'All music',
+    'Перенести всю коллекцию и всё, что есть в плейлистах':
+        'Copy the whole collection and everything in your playlists',
+    'Карты нет': 'No card',
+    'Записывать теги и обложку в сами файлы': 'Write tags and cover into the files',
+    'для других плееров телефона': 'for other players on the phone',
+    'Убирать с карты то, что снято с выбора': 'Remove what you unselected from the card',
+    'только то, что положил ECHOES': 'only what ECHOES put there',
+    'Переходы «Микса»': 'Mix transitions',
+    'сводит ПК, играет ECHOES Lite 3.3 и новее':
+        'mixed by the PC, played by ECHOES Lite 3.3 and newer',
+    'Тексты песен с таймингами': 'Synced lyrics',
+    'Искать недостающие тексты в интернете': 'Search the internet for missing lyrics',
+    'один раз на трек': 'once per track',
+    'Делать FLAC и WAV легче': 'Make FLAC and WAV lighter',
+    '24 бит / 96 кГц → 16 бит 44,1 кГц, телефону так лучше':
+        '24-bit / 96 kHz → 16-bit 44.1 kHz, better for the phone',
+    'Восстанавливать срезанные пики': 'Restore clipped peaks',
+    'деклиппер, медленно; только для новых файлов': 'declipper, slow; new files only',
+    'Разбирать тембр для «Выравнивать тембр»': 'Analyze tone for tone matching',
+    'первый раз долго': 'slow the first time',
+    'Установщик ECHOES Lite на карту…': 'ECHOES Lite installer to card…',
+    'Вернуть убранные': 'Bring back removed',
+    'Треки, которые вы сами убрали с карты, снова будут переноситься':
+        'Tracks you removed from the card will be copied again',
+    'Надпись видна на корпусе и встречает на экране плеера при включении. На карту попадёт при синхронизации.':
+        'The text shows on the body and greets you on the player screen at start. It goes to the card on the next sync.',
+    'Имя, дата, строчка из песни…': 'A name, a date, a line from a song…',
+    'Строка': 'Line',
+    'От руки': 'Handwritten',
+    'Крупно': 'Bold',
+    'Картинка…': 'Picture…',
+    'Без картинки': 'No picture',
+    'Вставьте карту телефона в компьютер: ECHOES увидит её сам.':
+        "Insert the phone's card into the computer: ECHOES will notice it.",
+    'Вставьте карту телефона в компьютер': "Insert the phone's card into the computer",
+    'Вставьте карту': 'Insert a card',
+    'Перетащите сюда музыку': 'Drag music here',
+    'Музыка {0}': 'Music {0}',
+    'добавится {0}': '+{0}',
+    'освободится {0}': 'frees {0}',
+    'свободно {0}': '{0} free',
+    'Не влезает: не хватает {0}. Снимите часть выбора.':
+        'Does not fit: {0} short. Unselect something.',
+    'Ничего не выбрано.': 'Nothing selected.',
+    'новых {0}': '{0} new',
+    'обновить {0}': '{0} to update',
+    'убрать {0}': '{0} to remove',
+    'с телефона: {0}': 'from the phone: {0}',
+    'Готово к переносу: {0}.': 'Ready to copy: {0}.',
+    'Всё на месте: {0}.': 'Up to date: {0}.',
+    'Без текста: {0}…': 'No lyrics: {0}…',
+    'уберётся': 'will be removed',
+    'снят с выбора': 'unselected',
+    'положен не ECHOES': 'not from ECHOES',
+    'С телефона': 'From the phone',
+    'в «{0}»': 'to "{0}"',
+    'убран из «{0}»': 'removed from "{0}"',
+    'Добавится': 'Will be added',
+    'MP3 станет FLAC': 'MP3 becomes FLAC',
+    'Обновится: файл на ПК изменился': 'Will be updated: the file changed on the PC',
+    'Уберётся с карты': 'Will leave the card',
+    'Не попадёт на карту': 'Will not be copied',
+    'Одна песня дважды: поедет лучший файл': 'Same song twice: the better file goes',
+    'Переходы «Микса»: {0}': 'Mix transitions: {0}',
+    'сведутся при синхронизации, готовые не трогаются': 'mixed during sync; finished ones stay',
+    'пропусков {0}': '{0} skipped',
+    'без пропусков': 'no skips',
+    'главный: {0}': 'main: {0}',
+    'пропуск на {0}-й секунде': 'skipped at {0} s',
+    'звучал {0}': 'played {0}',
+    '{0} ч {1} мин': '{0} h {1} min',
+    '{0} мин': '{0} min',
+    'Плейлистов пока нет': 'No playlists yet',
+    'Альбомов нет: у треков не указан альбом': 'No albums: tracks have no album set',
+    'Коллекция пуста': 'The collection is empty',
+    'На карте пока пусто': 'The card is empty',
+    'Всё на месте, менять нечего': 'Everything is in place',
+    'Здесь появятся прогулки: что играло на плеере, что вы пропускали и что крутили по кругу.\nДневник пишет ECHOES Lite 3.3 и новее, сюда он попадает вместе с картой.':
+        'Your walks will appear here: what played, what you skipped and what was on repeat.\nThe diary is kept by ECHOES Lite 3.3 and newer and arrives with the card.',
+    'Поедет вся музыка': 'All music will be copied',
+    'Выбрано: {0}': 'Selected: {0}',
+    'Отметьте или перетащите на плеер': 'Tick or drag onto the player',
+    'Уберётся при синхронизации: {0}': 'Will be removed on sync: {0}',
+    'Нажмите на трек, чтобы убрать его с карты': 'Click a track to remove it from the card',
+    'Убрать снятые с выбора: {0}': 'Remove unselected: {0}',
+    'Ничего не нашлось': 'Nothing found',
+    'Синхронизация прервалась: {0}': 'Sync failed: {0}',
+    'скопировано': 'copied',
+    'обновлено': 'updated',
+    'убрано': 'removed',
+    'новых переходов': 'new transitions',
+    'Остановлено': 'Stopped',
+    'Карта заполнилась': 'The card is full',
+    'Без перехода пар: {0}.': 'Pairs without a transition: {0}.',
+    'Нет интернета: тексты поищу в следующий раз.':
+        'No internet: lyrics will be searched next time.',
+    'Не вышло: {0}': 'Failed: {0}',
+    'Плеер готов, карту можно вынимать': 'The player is ready, you can take the card out',
+    'Карту можно вынимать.': 'You can take the card out.',
+    'Не получилось извлечь: {0}': 'Could not eject: {0}',
+    'Карта отключилась. Вставьте её снова и нажмите «Синхронизировать»: продолжу с того же места.':
+        'The card was disconnected. Insert it again and press Sync: it continues where it stopped.',
+})
+
+# Яндекс Музыка: вход (yandex_ui, yandex_account)
+EXACT.update({
+    'Зайти в аккаунт Яндекс Музыки': 'Sign in to Yandex Music',
+    'Отменить вход': 'Cancel sign-in',
+    'Перенести лайки и плейлисты': 'Bring over likes and playlists',
+    'Перенести из Яндекс Музыки': 'Bring over from Yandex Music',
+    'Доступы в Яндекс ID': 'Access in Yandex ID',
+    'Войдите в открывшемся окошке Яндекса…': 'Sign in in the Yandex window that opened…',
+    'Вход устарел — войдите ещё раз': 'The sign-in has expired — sign in again',
+    'Вы не вошли. Вход нужен только для лайков и закрытых плейлистов':
+        'You are not signed in. Signing in is only needed for likes and private playlists',
+    'Читаю список плейлистов…': 'Reading the playlists…',
+    'В аккаунте пока нет ни лайков, ни плейлистов': 'The account has no likes or playlists yet',
+    'Выйти из Яндекс Музыки': 'Sign out of Yandex Music',
+    'ECHOES забудет ключ доступа. Перенесённые плейлисты останутся, но свои закрытые плейлисты и лайки больше не будут пополняться.':
+        'ECHOES will forget the access key. Playlists you brought over stay, but private playlists and likes will stop updating.',
+    'Как войти': 'How to sign in',
+    'Что это даёт': 'What you get',
+    'Чего не будет': 'What you do not get',
+    'О чём помнить': 'Keep in mind',
+    'Где ключ': 'Where the key is',
+    'Откроется окошко с настоящей страницей Яндекса. Войдите там как обычно и разрешите доступ — окошко закроется само. Пароль вводится только у Яндекса, ECHOES его не видит.':
+        'A window with the real Yandex page opens. Sign in there as usual and allow access — it closes by itself. The password is typed only on the Yandex page; ECHOES never sees it.',
+    'Ваши лайки и плейлисты, в том числе закрытые. Перенесённые плейлисты могут сами пополняться раз в день.':
+        'Your likes and playlists, private ones included. Playlists you bring over can update themselves once a day.',
+    'Звук Яндекса, в том числе FLAC по подписке. Яндекс отдаёт его только своим приложениям. Перенесённые треки играют из вашей коллекции, а если их там нет — с YouTube Music и SoundCloud.':
+        'Yandex audio, including subscription FLAC. Yandex serves it only to its own apps. Tracks you bring over play from your library or, if missing there, from YouTube Music and SoundCloud.',
+    'У Яндекса нет официального входа для сторонних плееров, поэтому на странице согласия будет указана сама Яндекс Музыка. Вход может перестать работать в любой день, а Яндекс — ограничить аккаунт. ECHOES только читает списки и ничего в аккаунте не меняет.':
+        'Yandex has no official sign-in for third-party players, so the consent page names Yandex Music itself. The sign-in may stop working any day, and Yandex may restrict the account. ECHOES only reads the lists and changes nothing in the account.',
+    'Ключ доступа хранится зашифрованным на этом компьютере. «Выйти» стирает его здесь; закрыть доступ совсем можно в Яндекс ID.':
+        'The access key is stored encrypted on this computer. “Sign out” erases it here; access can be revoked completely in Yandex ID.',
+})
+TEMPLATES.update({
+    'Вы вошли: {0} · подписка Плюс есть': 'Signed in: {0} · Plus subscription active',
+    'Вы вошли: {0} · подписки Плюс нет': 'Signed in: {0} · no Plus subscription',
+    'Яндекс Музыка: вы вошли как {0}': 'Yandex Music: signed in as {0}',
+})

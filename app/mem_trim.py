@@ -57,17 +57,68 @@ def trim_later(ms: int = 2500):
     t.start(int(ms))
 
 
+BACK_FIRST_MS = 6000                                          # свернули — через столько отдать память
+BACK_EVERY_MS = 60000                                         # и проверять, пока окна нет на экране
+IDLE_MS = 60000                                               # минуту работают в другой программе
+IDLE_LIMIT = 260 * 2 ** 20
+BACK_LIMIT = 190 * 2 ** 20                                    # больше стольких МБ в фоне — отдать ещё раз
+
+
 class _Watcher(QObject):
+    """Окна нет на экране (свёрнуто или в трее): кэши картинок не нужны, а страницы памяти, к которым никто
+    не обращается, отдаются Windows. Звук играет в своём потоке и берёт только своё — счётчик срывов при этом
+    не растёт (qa/probe_background.py). Окно вернули — нужное подтягивается обратно само."""
+
     def __init__(self, win):
         super().__init__(win)
         self.win = win
+        self.t = QTimer(self)
+        self.t.setSingleShot(True)
+        self.t.timeout.connect(self.tick)
+        self.first = True
         win.installEventFilter(self)
+        from PyQt6.QtWidgets import QApplication
+        self.idle = QTimer(self)                              # окно видно, но работают в другой программе
+        self.idle.setSingleShot(True)
+        self.idle.setInterval(IDLE_MS)
+        self.idle.timeout.connect(self.rest)
+        QApplication.instance().applicationStateChanged.connect(
+            lambda s: self.idle.stop() if s == Qt.ApplicationState.ApplicationActive else self.idle.start())
+
+    def rest(self):
+        try:
+            import performance
+            if not self.away() and performance.memory_usage()[0] > IDLE_LIMIT:
+                trim(working_set=True)
+        except Exception as e:                                # noqa: BLE001
+            print("[mem] idle:", e)
+
+    def away(self) -> bool:
+        return not self.win.isVisible() or self.win.isMinimized()
 
     def eventFilter(self, obj, ev):
-        if obj is self.win and ev.type() == QEvent.Type.WindowStateChange:
-            if self.win.windowState() & Qt.WindowState.WindowMinimized:
-                trim_later(1500)                          # свернули — память не нужна, пока окно не вернут
+        if obj is self.win and ev.type() in (QEvent.Type.WindowStateChange, QEvent.Type.Hide, QEvent.Type.Show):
+            if self.away():
+                self.first = True
+                self.t.start(BACK_FIRST_MS)
+            else:
+                self.t.stop()
         return False
+
+    def tick(self):
+        if not self.away():
+            return
+        try:
+            import performance
+            if self.first:
+                self.first = False
+                performance.clear_caches(self.win)
+                trim(working_set=True)
+            elif performance.memory_usage()[0] > BACK_LIMIT:
+                trim(working_set=True)
+        except Exception as e:                                # noqa: BLE001
+            print("[mem] background:", e)
+        self.t.start(BACK_EVERY_MS)
 
 
 def install(win):

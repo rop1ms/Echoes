@@ -272,7 +272,7 @@ class PlaylistFileDialog(_Base):
         self._desc = desc
         self._on_fetched(name, tracks)
 
-    def _on_matched(self, i, res, state):
+    def _on_matched(self, i, res, state, generation):
         if res is not None and state != "have" and res.get("score") is not None \
                 and float(res.get("score", 1)) < self.MIN_SCORE:
             # сомнительное совпадение — не качаем чужой трек. Если длительность известна, пусть поиск
@@ -283,7 +283,7 @@ class PlaylistFileDialog(_Base):
                 res, state = {"url": f"ytsearch1:{q} audio", "source": "yt", "alts": []}, "yt"
             else:
                 res, state = None, "none"
-        super()._on_matched(i, res, state)
+        super()._on_matched(i, res, state, generation)
         pl = self.win.playlists.get(self.pl_name.text().strip())
         if pl is not None and pl.get("desc") in ("", None, "Импорт из Spotify"):
             pl["desc"] = self._desc or "Из файла плейлиста"

@@ -957,13 +957,31 @@ class AudioEngine(QObject):
         # свой вывод: звучащее отстаёт от часов VLC на lag деки
         return max(0.0, ms / 1000.0 - self._lag(self.player))
 
+    def _steady(self, p):
+        """Пока звуковой поток пишет блок, дека на доли миллисекунды показывает «не звучит», и чтение в этот миг
+        уходит вперёд на всю задержку вывода (≈0,3 с), а следующее — назад. Такой одиночный скачок пропускаем:
+        новое место принимаем, только если оно держится дольше 0,12 с или это перемотка / другой трек."""
+        now = time.perf_counter()
+        rate = max(0.25, float(self.speed or 1.0))
+        key = (id(self.player), self.current_path)
+        k, v, t, odd = self.__dict__.get("_steady_at") or (None, 0.0, 0.0, 0.0)
+        want = v + (now - t) * rate
+        off = abs(p - want)
+        if k == key and now - t < 0.5 and 0.015 < off < 0.6 and self.player.get_state() == vlc.State.Playing:
+            odd = odd or now
+            if now - odd < 0.12:
+                self._steady_at = (key, want, now, odd)
+                return want
+        self._steady_at = (key, p, now, 0.0)
+        return p
+
     def get_position_smooth(self):
         """Позиция без «ступенек»: VLC обновляет get_time() порциями по
         ~100–300 мс, из-за этого текст песни отставал. Между обновлениями
         время досчитывается по системным часам; назад не прыгает."""
         p = self._pos_of(self.player)
         if p is not None:
-            return p                     # уже точная и плавная — по сэмплам
+            return self._steady(p)       # точная, по сэмплам
         ms = self.player.get_time()
         now = time.monotonic()
         if ms is None or ms < 0:

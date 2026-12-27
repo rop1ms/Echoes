@@ -113,7 +113,7 @@ def _ph_backdrop(widget, p) -> bool:
         return False
 
 
-def _screen_backdrop(widget, W, H, dpr):
+def _screen_backdrop(widget, W, H, dpr, radius=0):
     """Phantom + туманность на GPU: фон за панелью как накладка, которая смешивается с туманностью почти как
     «экран» (премультипл. пиксель rgb=фон, альфа=max(rgb): итог = фон + туманность·(1−альфа)). Свет туманности
     ложится на размытую картинку, а не на чёрное. None — не Phantom / панель не открыта."""
@@ -133,6 +133,17 @@ def _screen_backdrop(widget, W, H, dpr):
     a = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), np.uint8).reshape(h, img.bytesPerLine() // 4, 4)
     a = a[:, :w].copy()
     a[..., 3] = a[..., :3].max(axis=2)
+    if radius:                                                 # углы баннера: свечение обрезано по скруглению
+        m = QImage(w, h, QImage.Format.Format_Grayscale8)
+        m.fill(0)
+        q = QPainter(m)
+        q.setRenderHint(QPainter.RenderHint.Antialiasing)
+        q.setPen(Qt.PenStyle.NoPen)
+        q.setBrush(QColor(255, 255, 255))
+        q.drawRoundedRect(QRectF(0, 0, w, h), radius * dpr, radius * dpr)
+        q.end()
+        k = np.frombuffer(m.constBits().asstring(m.sizeInBytes()), np.uint8).reshape(h, m.bytesPerLine())[:, :w]
+        a[..., 3] = np.maximum(a[..., 3], 255 - k)
     out = QImage(a.data, w, h, w * 4, QImage.Format.Format_ARGB32_Premultiplied).copy()
     out.setDevicePixelRatio(dpr)
     return out
@@ -167,6 +178,31 @@ def _mono_palette():
 def _mono_scheme():
     import ph_style
     return ph_style.mono_scheme()
+
+
+# Свечение «Моей волны» в виде Phantom: «acid» — кислотные цвета, медленно перетекают друг в друга;
+# «cover» — цвета обложки трека; «mono» — прежнее белое. Значки и надписи всегда белые (_mono_palette).
+ACID = ("#ff1fa8", "#7a1fff", "#00e5ff", "#b6ff00")            # розовый, фиолетовый, циан, лайм
+GLOWS = ("acid", "cover", "mono")
+_GLOW = ["acid"]
+
+
+def glow_mode() -> str:
+    return _GLOW[0]
+
+
+def set_glow(mode: str):
+    _GLOW[0] = mode if mode in GLOWS else "acid"
+    for w in list(_LIVE):
+        try:
+            w.reglow() if hasattr(w, "reglow") else w.set_scheme(scheme_for("my"))
+            w.update()
+        except RuntimeError:
+            pass
+
+
+def _acid_drift() -> bool:
+    return _GLOW[0] == "acid" and _phantom()
 
 
 def palette_for(kind, arg=None):
@@ -467,8 +503,8 @@ def scheme_from_hue(h: float, s: float = 0.9) -> tuple:
 
 
 def scheme_for(kind, arg=None) -> tuple:
-    if _phantom():
-        return _mono_scheme()
+    if _phantom() and _GLOW[0] != "cover":
+        return _mono_scheme() if _GLOW[0] == "mono" else ACID
     if kind in SCHEMES:
         return SCHEMES[kind]
     if kind == "mood" and arg in SCHEMES:
@@ -479,8 +515,8 @@ def scheme_for(kind, arg=None) -> tuple:
 
 def cover_scheme(pm) -> tuple | None:
     """Схема туманности из главного цвета обложки (None — серая обложка)."""
-    if _phantom():
-        return _mono_scheme()
+    if _phantom() and _GLOW[0] != "cover":
+        return _mono_scheme() if _GLOW[0] == "mono" else ACID
     pal = cover_palette(pm)
     if pal is None:
         return None
@@ -544,16 +580,27 @@ class NebulaField:
         self.frame += 1
         return self.tt
 
+    def _shown(self):
+        """Цвета кадра: в «кислотном» режиме четыре цвета медленно идут по кругу."""
+        if not _acid_drift():
+            return self.cols
+        u = self.tt * 0.045
+        i, f = int(u) % 4, u - math.floor(u)
+        f = f * f * (3 - 2 * f)
+        a, b = np.roll(self.cols, -i, 0), np.roll(self.cols, -i - 1, 0)
+        return a * (1 - f) + b * f
+
     def _blobs(self, T):
         rot = T * 0.035
         cr, sr = math.cos(rot), math.sin(rot)
         breath = 1.0 + 0.10 * self.energy + 0.16 * self.kick + 0.03 * math.sin(T * 0.9)
         out = []
+        cols = self._shown()
         for (x, y, r, ci, inten, orb, fx, fy, ph) in self.LAYOUT:
             bx = (x + orb * math.sin(T * fx + ph)) * 0.74          # пятна собраны внутри одного облака
             by = (y + orb * math.cos(T * fy + ph * 1.3)) * 0.74
             bx, by = bx * cr - by * sr, bx * sr + by * cr
-            col = (self.cols[0] + self.cols[1]) * 0.5 if ci == 0.5 else self.cols[int(ci)]
+            col = (cols[0] + cols[1]) * 0.5 if ci == 0.5 else cols[int(ci)]
             rr = r * breath * 0.92
             out.append((bx, by, 1.0 / (rr * rr), col, inten * (1.0 + 0.25 * self.kick)))
         return out
@@ -562,12 +609,24 @@ class NebulaField:
         """Следующий кадр: продвинуть время и вернуть NebParams (для C++ на CPU и шейдера на GPU)."""
         T = self._advance(beat, dt)
         Wd, Hd = max(8, int(W * dpr)), max(8, int(H * dpr))
-        return self._native_params(T, Wd, Hd, cx, cy, R, x0, dpr)
+        P = self._native_params(T, Wd, Hd, cx, cy, R, x0, dpr)
+        white = 0.22 * np.ones(3) + 0.78 * self._shown()[0] if _acid_drift() else np.ones(3)
+        for k in range(3):
+            P.fil_col[k] = float(white[k])
+        return P
+
+    def _fil(self):
+        c = self._shown()[0]
+        return c if _acid_drift() else np.clip(c * 0.5 + 0.55, 0, 1)
+
+    def _ring(self):
+        c = self._shown()[0]
+        return c if _acid_drift() else np.clip(c * 0.6 + 0.25, 0, 1)
 
     def _native_params(self, T, Wd, Hd, cx, cy, R, x0, dpr):
         blobs = self._blobs(T)
-        fil = np.clip(self.cols[0] * 0.5 + 0.55, 0, 1)
-        ring_col = np.clip(self.cols[0] * 0.6 + 0.25, 0, 1)
+        fil = self._fil()
+        ring_col = self._ring()
         P = _NF.NebParams()
         P.W, P.H, P.x0 = Wd, Hd, int(x0 * dpr)
         cols = Wd - P.x0
@@ -601,8 +660,8 @@ class NebulaField:
             img.setDevicePixelRatio(dpr)
             return img
         blobs = self._blobs(T)
-        fil = np.clip(self.cols[0] * 0.5 + 0.55, 0, 1)
-        ring_col = np.clip(self.cols[0] * 0.6 + 0.25, 0, 1)
+        fil = self._fil()
+        ring_col = self._ring()
         return self._render_numpy(W, H, cx, cy, R, T, blobs, fil, ring_col, x0)
 
     def _render_numpy(self, W, H, cx, cy, R, T, blobs, fil, ring_col, x0):
@@ -1598,6 +1657,7 @@ class WavePage(QWidget):
         self.mood_title = title
         if not instant:
             self.burst()
+        self._mood_arg = arg
         self._mood_scheme = scheme_for(kind, arg)
         # «Моя волна» — в цветах обложки играющего трека; выбранное настроение/жанр — в своих цветах
         self._apply_scheme(self._cover_scheme if (kind == "my" and self._cover_scheme) else self._mood_scheme,
@@ -1624,6 +1684,12 @@ class WavePage(QWidget):
             with self._worker.lock:
                 self.neb.set_scheme(sch, instant)
         self._style_chips()
+
+    def reglow(self):
+        """Сменили цвет свечения в настройках."""
+        self._mood_scheme = scheme_for(self.kind, self.__dict__.get("_mood_arg"))
+        self._cover_scheme = None
+        self._apply_scheme(self._mood_scheme)
 
     def _style_chips(self):
         from echo_glass import glass_controls_qss
@@ -2005,7 +2071,7 @@ class WaveHero(QWidget):
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         q = QPainter(pm)
-        bd = _screen_backdrop(self, W, H, dpr)
+        bd = _screen_backdrop(self, W, H, dpr, 22)
         if bd is not None:
             q.drawImage(0, 0, bd)
         q.setRenderHint(QPainter.RenderHint.Antialiasing)

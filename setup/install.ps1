@@ -246,7 +246,7 @@ New-Item -ItemType Directory -Path $APP_DIR -Force | Out-Null
 Get-ChildItem -Path $SRC_APP -File | ForEach-Object {
     Copy-Item $_.FullName -Destination $APP_DIR -Force
 }
-foreach ($assetFolder in @('assets', 'discord_assets', 'dsl_themes', 'montage_native', 'sounds')) {
+foreach ($assetFolder in @('assets', 'discord_assets', 'dsl_themes', 'montage_native', 'sounds', 'ya_login')) {
     $assetSource = Join-Path $SRC_APP $assetFolder
     if (Test-Path -LiteralPath $assetSource) {
         $assetTarget = Join-Path $APP_DIR $assetFolder

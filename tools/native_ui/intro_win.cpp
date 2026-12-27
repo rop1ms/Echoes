@@ -43,7 +43,7 @@ double in_out(double x) { x = clamp01(x); return x < 0.5 ? 4 * x * x * x : 1 - s
 
 struct Intro {
     std::thread th;
-    std::atomic<bool> alive{false}, ready{false}, skip{false}, fading{false};
+    std::atomic<bool> alive{false}, ready{false}, skip{false}, fading{false}, cancel{false};
     std::atomic<HWND> owner{nullptr};
     std::atomic<int> frames{0};
     std::mutex mu;
@@ -54,6 +54,7 @@ struct Intro {
     HWND hwnd = nullptr;
     double fade_t0 = -1;
     double ready_t = -1;
+    bool hidden = false;
 
     static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         auto *self = reinterpret_cast<Intro *>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -159,7 +160,7 @@ void Intro::run() {
     RegisterClassW(&wc);
     RECT r;
     { std::lock_guard<std::mutex> g(mu); r = rect; }
-    hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, wc.lpszClassName, L"ECHOES",
+    hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"ECHOES",
                            WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     if (!hwnd) { alive = false; return; }
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -176,7 +177,17 @@ void Intro::run() {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         HWND own = owner.load();
+        if (cancel) break;                                        // на переднем плане игра — заставка не нужна
         if (own && IsWindow(own)) {                               // окно плеера уже есть — встать ровно поверх него
+            // Не «поверх всех»: заставка держится ровно над окном плеера и вместе с ним уходит под чужие окна
+            // (раньше WS_EX_TOPMOST закрывал игру, пока плеер загружался).
+            const bool hide = IsIconic(own) || !IsWindowVisible(own);
+            if (hide != hidden) { hidden = hide; ShowWindow(hwnd, hide ? SW_HIDE : SW_SHOWNOACTIVATE); }
+            HWND above = GetWindow(own, GW_HWNDPREV);
+            if (!hide && above != hwnd) {
+                if (above && (GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)) above = nullptr;
+                SetWindowPos(hwnd, above ? above : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
             // Только читаем, где окно плеера. Владельцем его НЕ делаем: у «владеемого» окна смена порядка
             // синхронизируется с потоком владельца, и пока поток интерфейса загружает плеер, заставка стояла.
             RECT cr; POINT tl{0, 0};
@@ -253,6 +264,8 @@ EUI_API int eui_intro_start(int x, int y, int w, int h, double dpr, int r, int g
 
 // окно плеера показано — заставка встаёт ровно поверх его клиентской области и держится над ним
 EUI_API void eui_intro_follow(intptr_t hwnd) { if (g_intro) g_intro->owner = reinterpret_cast<HWND>(hwnd); }
+// убрать заставку сразу, без растворения (плеер открылся свёрнутым за игрой)
+EUI_API void eui_intro_cancel() { if (g_intro) g_intro->cancel = true; }
 // плеер всё загрузил — досмотреть сюжет и раствориться
 EUI_API void eui_intro_ready() { if (g_intro) g_intro->ready = true; }
 EUI_API int eui_intro_alive() { return g_intro && g_intro->alive ? 1 : 0; }

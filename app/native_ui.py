@@ -94,6 +94,7 @@ def _setup(lib):
         "eui_trans_ok": (I, [P]),
         "eui_trans_old": (None, [P, P]),
         "eui_trans_new_image": (None, [P, P]),
+        "eui_trans_release": (None, [P]),
         "eui_trans_frame": (None, [P, I, ctypes.c_float, ctypes.c_float, ctypes.c_float]),
         "eui_scroll_new": (P, []),
         "eui_scroll_ok": (I, [P]),
@@ -108,6 +109,7 @@ def _setup(lib):
         "eui_intro_start": (I, [I, I, I, I, D, I, I, I, W, W]),
         "eui_intro_follow": (None, [ctypes.c_ssize_t]),
         "eui_intro_ready": (None, []),
+        "eui_intro_cancel": (None, []),
         "eui_intro_alive": (I, []),
         "eui_intro_fading": (I, []),
         "eui_gate_install": (P, [P, ctypes.POINTER(I), I, ctypes.c_char_p]),
@@ -127,7 +129,7 @@ def _setup(lib):
     }
     for name, (res, args) in sig.items():
         fn = getattr(lib, name, None)
-        if fn is None and name in ("eui_intro_fading",):      # новее DLL — со старой просто без неё
+        if fn is None and name in ("eui_intro_fading", "eui_intro_cancel"):      # новее DLL — со старой просто без неё
             continue
         if fn is None:
             raise AttributeError(name)
@@ -352,7 +354,7 @@ def grab_window_area(widget):
     pm = QPixmap()
     try:
         return pm if _lib.eui_grab_window_area(_ptr(widget), _ptr(pm)) else None
-    except AttributeError:
+    except (AttributeError, OSError):                      # OSError — у окна сейчас нет буфера (см. ниже)
         return None
 
 
@@ -360,7 +362,10 @@ def grab_from_window(widget):
     """Область виджета, как она уже нарисована в окне (без повторной отрисовки), или None."""
     from PyQt6.QtGui import QPixmap
     pm = QPixmap()
-    return pm if _lib.eui_grab_from_window(_ptr(widget), _ptr(pm)) else None
+    try:
+        return pm if _lib.eui_grab_from_window(_ptr(widget), _ptr(pm)) else None
+    except OSError:                                        # буфер окна ещё не создан (сменился способ вывода):
+        return None                                        # страницу нарисуют заново, а переход не сорвётся
 
 
 # ── текст экрана «Текст песни» (text_cache.cpp) ─────────────────────────── #
@@ -443,6 +448,13 @@ class TransitionGL:
 
     def frame(self, kind: int, e: float, dx: float = 0.0, dy: float = 0.0):
         _lib.eui_trans_frame(_ptr(self.widget), int(kind), float(e), float(dx), float(dy))
+
+    def release(self):
+        """Переход кончился — снимки страниц из видеопамяти убрать."""
+        try:
+            _lib.eui_trans_release(_ptr(self.widget))
+        except AttributeError:                             # прежняя echoes_ui.dll
+            pass
 
     def grab(self):
         """Текущий кадр перехода (для снимка, если переход прерывают новым)."""

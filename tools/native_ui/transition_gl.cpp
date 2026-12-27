@@ -89,6 +89,17 @@ public:
         delete tnew_;
         doneCurrent();
     }
+    // переход кончился: снимки (по 8 МБ на окно 1920×1040) не держим до следующего
+    void release_images() {
+        old_img_ = new_img_ = QImage();
+        old_dirty_ = new_dirty_ = false;
+        if (!told_ && !tnew_) return;
+        makeCurrent();
+        delete told_;
+        delete tnew_;
+        told_ = tnew_ = nullptr;
+        doneCurrent();
+    }
     QImage old_img_, new_img_;
     bool old_dirty_ = false, new_dirty_ = false;
     float kind_ = 3, e_ = 0, dx_ = 0, dy_ = 0;
@@ -175,6 +186,8 @@ EUI_API void eui_trans_old(void *w, const QPixmap *pm) {
     t->new_dirty_ = true;
     t->update();
 }
+
+EUI_API void eui_trans_release(void *w) { T(w)->release_images(); }
 
 // снимок новой страницы (готов после раскладки)
 EUI_API void eui_trans_new_image(void *w, const QPixmap *pm) {

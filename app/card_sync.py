@@ -22,6 +22,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -29,6 +30,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import card_id
 
 INDEX = "echoes_index.json"
 MANIFEST = ".echoes_sync.json"
@@ -41,10 +44,12 @@ DEFAULT_SUB = r"Music\Echoes"
 AUDIO = {".mp3", ".m4a", ".aac", ".ogg", ".wav", ".flac", ".opus"}   # что играет ECHOES Lite (Android 4.1)
 LIKED = "Мне нравится"
 BAD = '<>:"/\\|?*'
+GAINS = "echoes_gain.json"            # поправки громкости level_card.py: к новому файлу старая не подходит
 COVER_INDEX_PX = 320                 # .covers — как у ECHOES Lite (он и так уменьшает до 112)
 COVER_TAG_PX = 500                   # обложка внутри файла — для других плееров и «Галереи» альбомов Android
 RESERVE = 8 * 1024 * 1024            # не забивать карту под ноль: телефону нужно место под базу медиатеки
 CHUNK = 1024 * 1024
+ONLINE = re.compile(r"^[a-z][a-z0-9+.-]+:", re.I)      # «stream:…», «https://…»; буква диска — одна
 
 
 # ══════════════════════════════════════════════════════════════════════════ #
@@ -194,8 +199,8 @@ def select_tracks(library, playlists, sel: dict) -> list[dict]:
     чьи файлы на месте и понятны ECHOES Lite. Порядок — как в медиатеке, без повторов."""
     sel = sel or {}
     known = known_tracks(library, playlists)
-    if sel.get("mode", "all") == "all":
-        cand = [t for t in library or [] if isinstance(t, dict) and t.get("path")]
+    if sel.get("mode", "all") == "all":                               # и то, что есть только в плейлистах
+        cand = list(known.values())
     else:
         pls, ars, als = set(sel.get("pl") or ()), set(sel.get("ar") or ()), set(sel.get("al") or ())
         want: set[str] = {key(p) for p in sel.get("tr") or () if p}
@@ -209,7 +214,7 @@ def select_tracks(library, playlists, sel: dict) -> list[dict]:
         in_lib = set(order)
         rest = [k for k in want if k not in in_lib]
         cand = [known[k] for k in order + sorted(rest) if k in want and k in known]
-    out, seen = [], set()
+    out, seen = [], set(sel.get("no") or ())                          # «no» — человек сам убрал их с карты
     for t in cand:
         p = str(t.get("path") or "")
         k = key(p)
@@ -217,6 +222,32 @@ def select_tracks(library, playlists, sel: dict) -> list[dict]:
             continue
         seen.add(k)
         out.append(t)
+    return out
+
+
+def skipped_tracks(library, playlists, sel: dict) -> list[tuple[dict, str]]:
+    """Что выбрано, но на карту не попадёт, и почему: [(трек, причина)]."""
+    sel = sel or {}
+    known = known_tracks(library, playlists)
+    if sel.get("mode", "all") == "all":
+        cand = list(known.values())
+    else:
+        pls, ars, als = set(sel.get("pl") or ()), set(sel.get("ar") or ()), set(sel.get("al") or ())
+        want = {key(p) for p in sel.get("tr") or () if p}
+        for name, v in (playlists or {}).items():
+            if name in pls:
+                want.update(key(_pl_path(e)) for e in _pl_tracks(v) if _pl_path(e))
+        cand = [t for k, t in known.items() if k in want or ars and artist_key(t) in ars
+                or als and album_key(t) and album_key(t) in als]
+    out = []
+    for t in cand:
+        p = str(t.get("path") or "")
+        if ONLINE.match(p):
+            out.append((t, "онлайн-трек, файла на ПК нет"))
+        elif not os.path.isfile(p):
+            out.append((t, "файл пропал с диска"))
+        elif Path(p).suffix.lower() not in AUDIO:
+            out.append((t, f"телефон не играет {Path(p).suffix or 'такой файл'}"))
     return out
 
 
@@ -339,6 +370,10 @@ class Plan:
     tracks: list = field(default_factory=list)     # выбранные треки
     no_lyr: list = field(default_factory=list)     # из них без текста с таймингами
     n_net: int = 0                                 # из них ещё поищем в интернете
+    drop: dict = field(default_factory=dict)       # новое имя → старое: MP3 уйдёт, когда на его место ляжет FLAC
+    twins: list = field(default_factory=list)      # (лишний трек, тот, что останется) — одна песня дважды
+    skipped: list = field(default_factory=list)    # (трек, почему не попадёт)
+    alias: dict = field(default_factory=dict)      # ключ пути → ключи его двойников
 
     @property
     def fits(self) -> bool:
@@ -372,10 +407,40 @@ def mx_of(p: str, mx: str) -> str:
     return mx if mx and Path(p).suffix.lower() in (".flac", ".wav") else ""
 
 
-def make_plan(tracks: list[dict], dest: Path, tags: bool = True, prune: bool = False, mx: str = "") -> Plan:
+def _best(p: str):
+    """Какой из двух файлов одной песни оставить: без потерь, потом больший."""
+    return card_id.lossless(p), _size(p)
+
+
+def drop_twins(tracks: list[dict]) -> tuple[list[dict], list[tuple[dict, dict]]]:
+    """Одна и та же песня выбрана дважды (MP3 и его FLAC, копия файла) → на карту один, лучший файл."""
+    by, out = {}, []
+    for t in tracks:
+        s = card_id.song(t)
+        g = next((g for g in by.get(s[0], ()) if card_id.same_song(g[0], s)), None) if s else None
+        if g is None:
+            g = [s, [t]]
+            out.append(g)
+            if s:
+                by.setdefault(s[0], []).append(g)
+        else:
+            g[1].append(t)
+    keep, twins = [], []
+    for _s, ts in out:
+        top = max(ts, key=lambda t: _best(str(t["path"]))) if len(ts) > 1 else ts[0]
+        keep.append(top)
+        twins += [(t, top) for t in ts if t is not top]
+    return keep, twins
+
+
+def make_plan(tracks: list[dict], dest: Path, tags: bool = True, prune: bool = False, mx: str = "",
+              kill=()) -> Plan:
+    """Сверить выбор с картой. Трек узнаётся по описи, потом по самому звуку, потом по песне (card_id) — поэтому
+    переезд файла, правка тегов или обложки и замена MP3 на FLAC, который на карте уже лежит, ничего не копируют.
+    kill — имена на карте, которые человек сам отметил «убрать»."""
     dest = Path(dest)
     plan = Plan(dest)
-    plan.tracks = list(tracks)
+    plan.tracks, plan.twins = drop_twins(tracks)
     card = card_files(dest)
     plan.on_card, plan.music_bytes = len(card), sum(card.values())
     try:
@@ -384,51 +449,141 @@ def make_plan(tracks: list[dict], dest: Path, tags: bool = True, prune: bool = F
     except OSError:
         pass
     old = load_json(dest / MANIFEST, {}).get("files") or {}
-    files = {n: e for n, e in old.items() if isinstance(e, dict) and n in card}      # пропавшие с карты — забыть
+    prev = load_json(dest / INDEX, {}).get("tracks") or {}
+    files = {n: dict(e) for n, e in old.items() if isinstance(e, dict) and n in card}     # пропавшие с карты — забыть
+    ours = set(files) | {n for n in prev if n in card}                # что клал ECHOES (опись или прежний индекс)
     by_src = {}
     for n, e in files.items():
-        by_src.setdefault(e.get("src", ""), n)
+        for k in [e.get("src", "")] + list(e.get("al") or ()):
+            by_src.setdefault(k, n)
+    alias: dict[str, list[str]] = {}
+    for t, top in plan.twins:
+        alias.setdefault(key(top["path"]), []).append(key(t["path"]))
+    want = {key(t["path"]) for t in plan.tracks} | {k for ks in alias.values() for k in ks}
+
+    # ── кто из треков уже лежит на карте ──
+    link: dict[str, str] = {}                                         # ключ трека → имя на карте
+    taken = set()
+    for t in plan.tracks:
+        k = key(t["path"])
+        for q in [k] + alias.get(k, []):
+            n = by_src.get(q)
+            if n is not None and n not in taken:
+                link[k] = n
+                taken.add(n)
+                break
+    left = [t for t in plan.tracks if key(t["path"]) not in link]
+    loose = [n for n in card if n not in taken]
+    if left and loose:
+        low = {n.lower(): n for n in loose}
+        sigs: dict[str, str] = {}
+
+        def sig(n):
+            if n not in sigs:
+                sigs[n] = (files.get(n) or {}).get("au") or card_id.audio_sig(dest / n)
+            return sigs[n]
+
+        def take(t, n):
+            link[key(t["path"])] = n
+            taken.add(n)
+        rest = []
+        for t in left:                                                # тот же файл под тем же именем
+            p = str(t["path"])
+            stem, x = os.path.splitext(safe_name(Path(p).name))
+            c = next((low[c.lower()] for c in [stem + x] + [f"{stem} ({i}){x}" for i in range(2, 12)]
+                      if c.lower() in low and low[c.lower()] not in taken
+                      and (card[low[c.lower()]] == _size(p) or (sig(low[c.lower()]) or 1) == card_id.audio_sig(p))), None)
+            if c:
+                take(t, c)
+            else:
+                rest.append(t)
+        left, rest = rest, []
+        if left:                                                      # тот же звук под другим именем
+            by_sig = {}
+            for n in loose:
+                if n not in taken and sig(n):
+                    by_sig.setdefault(sig(n), []).append(n)
+            for t in left:
+                c = next((n for n in by_sig.get(card_id.audio_sig(t["path"]), ()) if n not in taken), None)
+                if c:
+                    take(t, c)
+                else:
+                    rest.append(t)
+        if rest:                                                      # та же песня в другом файле
+            by_song = {}
+            for n in loose:
+                if n not in taken and (files.get(n) or {}).get("src") not in want:
+                    s = card_id.song(card_id.card_track(dest / n, prev.get(n)))
+                    if s:
+                        by_song.setdefault(s[0], []).append((n, s))
+            for t in rest:
+                s = card_id.song(t)
+                c = [n for n, q in by_song.get(s[0], ()) if n not in taken and card_id.same_song(s, q)] if s else []
+                if c:
+                    take(t, max(c, key=lambda n: (card_id.lossless(n), card[n])))
+
+    # ── что из этого надо обновить ──
     used = {n.lower() for n in card}
-    want = set()
     add = 0
-    for t in tracks:
+    for t in plan.tracks:
         p = str(t["path"])
         k, ss, sm = key(p), _size(p), _mtime(p)
-        want.add(k)
-        n = by_src.get(k)
+        n = link.get(k)
+        al = alias.get(k)
+        if n is not None and card_id.lossless(p) and not card_id.lossless(n):
+            if n in ours:
+                plan.drop[""] = n                                     # на карте MP3, на ПК уже FLAC — заменить
+            n = None
         if n is not None:
-            e = files[n]
-            changed = e.get("ss") != ss or e.get("sm") != sm
-            retag = tags and e.get("mh") and e.get("mh") != meta_hash(t)
-            if changed or retag or e.get("mx", "") != mx_of(p, mx):
+            e = files.get(n) or {}
+            if e.get("src") != k:                                     # узнали сами: копировать нечего
+                e = {**e, "src": k, "ss": ss, "sm": sm, "cs": card[n]}
+            elif (e.get("ss"), e.get("sm")) != (ss, sm):              # файл на ПК тронули: звук тот же — значит, теги
+                s = card_id.audio_sig(p)
+                if s and s == (e.get("au") or (card_id.audio_sig(dest / n) if not e.get("mx") else "")):
+                    e = {**e, "ss": ss, "sm": sm}
+                else:
+                    e = None
+            if e is not None and "16" in mx and "16" not in e.get("mx", "") and card_id.lossless(p) \
+                    and card_id.lossless(n) and card_id.hires(p) and card_id.hires(dest / n):
+                e = None                                              # на карте лежит 24 бит / 96 кГц, просили легче
+            if e is None:
                 plan.copy.append((t, n, "update"))
                 add += ss - card.get(n, 0)
             else:
+                e.pop("al", None)
+                if al:
+                    e["al"] = al
                 plan.keep[n] = e
             continue
         name = safe_name(Path(p).name)
-        stem, ext = os.path.splitext(name)
-        adopt = next((c for c in [name] + [f"{stem} ({i}){ext}" for i in range(2, 12)]
-                      if card.get(c) == ss and c not in files), None)
-        if adopt is not None and not mx_of(p, mx):                    # положил старый export_to_card.py
-            files[adopt] = plan.keep[adopt] = {"src": k, "ss": ss, "sm": sm, "cs": ss, "mh": ""}
-            by_src[k] = adopt
-            continue
+        stem, x = os.path.splitext(name)
         n, i = name, 2
         while n.lower() in used:
-            n = f"{stem} ({i}){ext}"
+            n = f"{stem} ({i}){x}"
             i += 1
         used.add(n.lower())
         plan.copy.append((t, n, "new"))
         add += ss
+        if "" in plan.drop:
+            o = plan.drop[n] = plan.drop.pop("")
+            add -= card[o]
+            if o in files:
+                plan.keep[o] = files[o]
+    busy = set(plan.keep) | {n for _t, n, _w in plan.copy} | set(plan.drop.values())
+    for n in kill:
+        if n in card and n not in busy:
+            plan.remove.append(n)
+            add -= card[n]
     for n, e in files.items():
-        if e.get("src") not in want and n not in plan.keep:
+        if n not in busy and n not in plan.remove:
             if prune:
                 plan.remove.append(n)
                 add -= card.get(n, 0)
             else:
                 plan.stale.append(n)
                 plan.keep[n] = e
+    plan.alias = alias
     plan.add_bytes = add
     plan.manifest = dict(plan.keep)
     return plan
@@ -522,11 +677,13 @@ def _card_error(e: OSError, dest: Path) -> Exception:
 def sync(plan: Plan, known: dict[str, dict], playlists: dict, tags: bool = True,
          cancel: threading.Event | None = None, progress=None, lyrics: bool = False, cache: dict | None = None,
          net: bool = False, remember=None, token: str = "", down: bool = False, declip: bool = False,
-         tone: bool = False) -> dict:
+         tone: bool = False, back=None, mix=None) -> dict:
     """Выполнить план. progress(доля 0..1, текст). lyrics — класть тексты с таймингами (.lyrics/*.lrc), net —
     искать недостающие в интернете (remember(список (путь, запись кэша)) — сохранить найденное в кэш ECHOES).
     down / declip — готовить FLAC/WAV на ПК (card_master: 16 бит 44,1 кГц / восстановить срезанные пики),
     tone — разобрать тембр треков и записать в индекс поправки «tq».
+    back — правки с телефона, уже внесённые в playlists (card_back.Changes); mix — окно ECHOES: свести переходы
+    «Микса» (card_mix).
     → итог {copied, updated, removed, failed, covers, lyrics, found, gone, full, cancelled}. Опись, тексты и
     echoes_index.json пишутся и при отмене / выдернутой карте — следующий запуск продолжит с того места."""
     cancel = cancel or threading.Event()
@@ -550,22 +707,22 @@ def sync(plan: Plan, known: dict[str, dict], playlists: dict, tags: bool = True,
                 f.unlink()
             except OSError:
                 pass
+        def forget(n):                                                # файл с карты и всё, что к нему прилагалось
+            (dest / n).unlink(missing_ok=True)
+            files.pop(n, None)
+            stem = os.path.splitext(n)[0]
+            for extra in (dest / COVERS / (stem + ".jpg"), dest / LYRICS_DIR / (stem + ".lrc")):
+                extra.unlink(missing_ok=True)
         for n in plan.remove:
             try:
-                (dest / n).unlink()
-                files.pop(n, None)
-                stem = os.path.splitext(n)[0]
-                for extra in (dest / COVERS / (stem + ".jpg"), dest / LYRICS_DIR / (stem + ".lrc")):
-                    if extra.is_file():
-                        extra.unlink()
+                forget(n)
                 res["removed"] += 1
-            except FileNotFoundError:
-                files.pop(n, None)
             except OSError as e:
                 err = _card_error(e, dest)
                 if isinstance(err, CardGone):
                     raise err
                 res["failed"].append((n, str(e)))
+        _forget_gains(dest, plan.remove + list(plan.drop.values()) + [n for _t, n, w in plan.copy if w == "update"])
         for i, (t, n, why) in enumerate(plan.copy):
             if cancel.is_set():
                 res["cancelled"] = True
@@ -606,9 +763,16 @@ def sync(plan: Plan, known: dict[str, dict], playlists: dict, tags: bool = True,
                     done[0] = start
                     res["cancelled"] = True
                     break
+                if _size(part) != _size(body):
+                    raise OSError("файл записался не целиком")
                 os.replace(part, dest / n)
                 files[n] = {"src": key(src), "ss": _size(src), "sm": _mtime(src), "cs": _size(dest / n), "mh": mh,
-                            "mx": mx_of(src, mx)}
+                            "mx": mx_of(src, mx), "au": card_id.audio_sig(src)}
+                if plan.alias.get(key(src)):
+                    files[n]["al"] = plan.alias[key(src)]
+                if n in plan.drop:                                    # новый файл на месте — старый больше не нужен
+                    forget(plan.drop[n])
+                    res["replaced"] = res.get("replaced", 0) + 1
                 res["updated" if why == "update" else "copied"] += 1
             except OSError as e:
                 try:
@@ -631,6 +795,10 @@ def sync(plan: Plan, known: dict[str, dict], playlists: dict, tags: bool = True,
                                          lambda i, n, lab: say(span + (.95 - span) * i / max(1, n),
                                                                f"Ищу тексты: {i} из {n} · {lab}"))
             res["cancelled"] = cancel.is_set()
+        if mix is not None and not res["cancelled"]:
+            import card_mix
+            r = card_mix.build(mix, dest, files, cancel, lambda f, text: say(.95, text))
+            res.update(mixes=r.pairs, mixes_new=r.made, mix_skipped=r.skipped, cancelled=r.cancelled)
         if tone and not res["cancelled"]:
             import card_master
             ps = [str(t["path"]) for t in plan.tracks]
@@ -650,7 +818,7 @@ def sync(plan: Plan, known: dict[str, dict], playlists: dict, tags: bool = True,
             try:
                 if lyrics:
                     res["lyrics"] = write_lyrics(dest, files, known, cache)
-                res["covers"] = write_index(dest, files, known, playlists, cancel if res["cancelled"] else None, tones)
+                res["covers"] = write_index(dest, files, known, playlists, cancel if res["cancelled"] else None, tones, back)
             except OSError as e:
                 if not Path(dest.anchor).exists():
                     res["gone"] = True
@@ -743,8 +911,17 @@ def write_lyrics(dest: Path, files: dict, known: dict[str, dict], cache: dict) -
     return len(want)
 
 
+def _forget_gains(dest: Path, names) -> None:
+    g = load_json(dest / GAINS, {})
+    f = g.get("files")
+    if isinstance(f, dict) and any(n in f for n in names):
+        for n in names:
+            f.pop(n, None)
+        _atomic(dest / GAINS, g)
+
+
 def write_index(dest: Path, files: dict, known: dict[str, dict], playlists: dict, cancel=None,
-                tones: dict | None = None) -> int:
+                tones: dict | None = None, back=None) -> int:
     """Опись + echoes_index.json для ECHOES Lite (+ .covers). → сколько обложек на месте.
     tones: ключ пути → [бас, верх] (поправка тембра «tq»); None — оставить ту, что уже в индексе."""
     prev = load_json(dest / INDEX, {}).get("tracks") or {}
@@ -763,7 +940,8 @@ def write_index(dest: Path, files: dict, known: dict[str, dict], playlists: dict
             if n in prev and isinstance(prev[n], dict):
                 tracks[n] = prev[n]
             continue
-        src_to_name[e["src"]] = n
+        for k in [e["src"]] + list(e.get("al") or ()):
+            src_to_name.setdefault(k, n)
         m = {"t": str(t.get("title") or ""), "a": str(t.get("artist") or ""), "al": str(t.get("album") or ""),
              "d": int(float(t.get("duration") or 0))}
         tq = (prev.get(n) or {}).get("tq") if tones is None and isinstance(prev.get(n), dict) else (tones or {}).get(e["src"])
@@ -796,9 +974,18 @@ def write_index(dest: Path, files: dict, known: dict[str, dict], playlists: dict
             liked = fl
         elif fl:
             lists.append({"n": str(name), "f": fl})
-    index = {"v": 1, "stamp": time.strftime("%Y%m%d-%H%M%S"), "tracks": tracks, "playlists": lists, "liked": liked}
+    old = load_json(dest / INDEX, {})
+    was = {str(p.get("n")) for p in old.get("playlists") or [] if isinstance(p, dict)} | set(old.get("gone") or ())
+    index = {"v": 1, "stamp": time.strftime("%Y%m%d-%H%M%S"), "tracks": tracks, "playlists": lists, "liked": liked,
+             "gone": sorted(n for n in was if n not in (playlists or {}))}     # удалены на ПК — убрать и на телефоне
+    man = load_json(dest / MANIFEST, {})
+    keep = {k: man[k] for k in ("phone", "rev") if k in man}
+    if back is not None and back.mark:
+        keep = {"phone": back.mark, "rev": back.rev}
+    if keep.get("rev"):
+        index["merged"] = keep["rev"]                                 # эти правки телефона ECHOES уже учёл
     _atomic(dest / INDEX, index)
-    _atomic(dest / MANIFEST, {"v": 1, "files": {n: e for n, e in files.items() if n in present}})
+    _atomic(dest / MANIFEST, {"v": 1, **keep, "files": {n: e for n, e in files.items() if n in present}})
     return n_cov
 
 
@@ -828,17 +1015,14 @@ def tracks_word(n: int) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════════ #
-#  Страница (в стиле iTunes: устройство, заполнение, что переносить, «Синхронизировать»)
+#  Общее для окон; сама страница «Плеер» — pocket_page.py
 # ══════════════════════════════════════════════════════════════════════════ #
 
-from PyQt6.QtCore import QObject, QRectF, Qt, QTimer, pyqtSignal              # noqa: E402
-from PyQt6.QtGui import QColor, QPainter, QPainterPath                         # noqa: E402
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,  # noqa: E402
-                             QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
-                             QSizePolicy, QVBoxLayout, QWidget)
+from PyQt6.QtCore import QObject, Qt, pyqtSignal                               # noqa: E402
+from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,  # noqa: E402
+                             QPushButton, QVBoxLayout, QWidget)
 
 _ROLE = Qt.ItemDataRole.UserRole
-C_MUSIC, C_ADD, C_OTHER, C_FREE = "#4f8cff", "#9cc0ff", "#f2b535", "rgba(255,255,255,0.10)"
 
 
 def _ph():
@@ -879,53 +1063,6 @@ def _lab(text: str, role: str = "PhSub") -> QLabel:
 
 class _Bridge(QObject):
     call = pyqtSignal(object)
-
-
-class CapacityBar(QWidget):
-    """Полоса заполнения карты, как у iPod в iTunes: музыка ECHOES · добавится · другое · свободно."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setMinimumHeight(18)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.parts: list[tuple[float, str]] = []
-
-    def set_parts(self, parts):
-        self.parts = [(max(0.0, float(v)), c) for v, c in parts]
-        self.update()
-
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
-        clip = QPainterPath()
-        clip.addRoundedRect(r, r.height() / 2, r.height() / 2)
-        p.setClipPath(clip)
-        p.fillRect(r, QColor(255, 255, 255, 26))
-        tot = sum(v for v, _c in self.parts) or 1.0
-        x = r.left()
-        for v, c in self.parts:
-            w = r.width() * v / tot
-            if w > 0 and not c.startswith("rgba"):
-                p.fillRect(QRectF(x, r.top(), w + .6, r.height()), QColor(c))
-            x += w
-        p.end()
-
-
-def _dot(color: str, text: str) -> QWidget:
-    w = QWidget()
-    h = QHBoxLayout(w)
-    h.setContentsMargins(0, 0, 0, 0)
-    h.setSpacing(6)
-    d = QLabel()
-    d.setFixedSize(9, 9)
-    d.setStyleSheet(f"background:{color};border-radius:4px;")
-    h.addWidget(d)
-    lb = _lab(text, "PhMuted")
-    lb.setWordWrap(False)
-    h.addWidget(lb)
-    w.lab = lb
-    return w
 
 
 def lyrics_cache(win) -> dict:
@@ -1062,626 +1199,6 @@ class NoLyricsDialog(QDialog):
         v.addWidget(self.tool, 1)
 
 
-class CardSync(QWidget):
-    """Сама страница: карта → что переносить → «Синхронизировать»."""
-
-    def __init__(self, win, parent=None):
-        super().__init__(parent)
-        self.win = win
-        self._cancel = threading.Event()
-        self._busy = False
-        self._gen = 0
-        self.plan: Plan | None = None
-        self.drives: list[dict] = []
-        self._bridge = getattr(getattr(win, "_ui_bridge", None), "call", None)
-        if self._bridge is None:
-            self._own_bridge = _Bridge(self)
-            self._own_bridge.call.connect(lambda fn: fn())
-            self._bridge = self._own_bridge.call
-        st = self.cfg()
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(10)
-        v.addWidget(_lab("Вставьте SD-карту телефона в компьютер. ECHOES положит на неё треки с правильными "
-                         "названиями, исполнителями, альбомами и обложками, плейлисты и «Мне нравится» — "
-                         "ECHOES Lite на телефоне подхватит всё сам. В следующий раз докопируется только новое."))
-
-        # ── устройство ──
-        dev = QHBoxLayout()
-        self.drive_box = QComboBox()
-        self.drive_box.setMinimumWidth(220)
-        self.drive_box.currentIndexChanged.connect(self._drive_changed)
-        dev.addWidget(self.drive_box, 1)
-        b = _btn("Обновить", "small")
-        b.clicked.connect(self.refresh_drives)
-        dev.addWidget(b)
-        b = _btn("Другая папка…", "small")
-        b.clicked.connect(self._pick_folder)
-        dev.addWidget(b)
-        v.addLayout(dev)
-        self.dest_lab = _lab("", "PhMuted")
-        v.addWidget(self.dest_lab)
-        self.bar = CapacityBar()
-        v.addWidget(self.bar)
-        leg = QHBoxLayout()
-        leg.setSpacing(14)
-        self.l_music, self.l_add = _dot(C_MUSIC, "Музыка ECHOES"), _dot(C_ADD, "Добавится")
-        self.l_other, self.l_free = _dot(C_OTHER, "Другое"), _dot(C_FREE, "Свободно")
-        for w in (self.l_music, self.l_add, self.l_other, self.l_free):
-            leg.addWidget(w)
-        leg.addStretch(1)
-        v.addLayout(leg)
-
-        # ── что переносить ──
-        mode = QHBoxLayout()
-        self.b_all = _chip("Вся медиатека")
-        self.b_pick = _chip("Выбранное")
-        for b, m in ((self.b_all, "all"), (self.b_pick, "pick")):
-            b.clicked.connect(lambda _=False, m=m: self._set_mode(m))
-            mode.addWidget(b)
-        mode.addSpacing(12)
-        self.tabs = {}
-        for k, text in (("pl", "Плейлисты"), ("ar", "Исполнители"), ("al", "Альбомы"), ("tr", "Треки")):
-            b = _chip(text)
-            b.clicked.connect(lambda _=False, k=k: self._set_tab(k))
-            self.tabs[k] = b
-            mode.addWidget(b)
-        mode.addStretch(1)
-        v.addLayout(mode)
-        self.pick = QWidget()
-        pv = QVBoxLayout(self.pick)
-        pv.setContentsMargins(0, 0, 0, 0)
-        pv.setSpacing(6)
-        self.find = QLineEdit()
-        self.find.setPlaceholderText("Поиск…")
-        self.find.setClearButtonEnabled(True)
-        self.find.textChanged.connect(self._filter)
-        pv.addWidget(self.find)
-        self.list = QListWidget()
-        self.list.setObjectName("PhList")
-        self.list.setMinimumHeight(220)
-        self.list.itemChanged.connect(self._item_changed)
-        pv.addWidget(self.list, 1)
-        v.addWidget(self.pick, 1)
-        self.filler = QWidget()                                       # «Вся медиатека»: место списка — пустое
-        v.addWidget(self.filler, 1)
-
-        # ── настройки переноса ──
-        self.o_tags = QCheckBox("Записывать теги и обложку в сами файлы на карте (для других плееров телефона)")
-        self.o_tags.setChecked(bool(st.get("tags", True)))
-        self.o_tags.toggled.connect(lambda on: self._opt("tags", on))
-        v.addWidget(self.o_tags)
-        self.o_prune = QCheckBox("Убирать с карты треки, снятые с выбора (только те, что положил ECHOES)")
-        self.o_prune.setChecked(bool(st.get("prune", False)))
-        self.o_prune.toggled.connect(lambda on: self._opt("prune", on))
-        v.addWidget(self.o_prune)
-        self.o_lyr = QCheckBox("Тексты песен с таймингами (ECHOES Lite покажет их в «Тексте»)")
-        self.o_lyr.setChecked(bool(st.get("lyrics", True)))
-        self.o_lyr.toggled.connect(lambda on: (self._opt("lyrics", on), self.o_net.setEnabled(on)))
-        v.addWidget(self.o_lyr)
-        self.o_net = QCheckBox("Искать в интернете тексты, которых ещё нет (один раз на трек)")
-        self.o_net.setChecked(bool(st.get("lyrics_net", True)))
-        self.o_net.setEnabled(self.o_lyr.isChecked())
-        self.o_net.toggled.connect(lambda on: self._opt("lyrics_net", on))
-        v.addWidget(self.o_net)
-        self.o_down = QCheckBox("Готовить FLAC/WAV на ПК: 24 бит и 96 кГц → 16 бит 44,1 кГц (лучше и легче, чем пересчёт на телефоне)")
-        self.o_down.setChecked(bool(st.get("down", True)))
-        self.o_down.toggled.connect(lambda on: self._opt("down", on))
-        v.addWidget(self.o_down)
-        self.o_declip = QCheckBox("Восстанавливать срезанные пики пережатых FLAC/WAV (деклиппер, медленно; запас −3 дБ)")
-        self.o_declip.setChecked(bool(st.get("declip", False)))
-        self.o_declip.toggled.connect(lambda on: self._opt("declip", on))
-        v.addWidget(self.o_declip)
-        self.o_tone = QCheckBox("Разбирать тембр треков для «Выравнивать тембр» в ECHOES Lite (первый раз — долго)")
-        self.o_tone.setChecked(bool(st.get("tone", True)))
-        self.o_tone.toggled.connect(lambda on: self._opt("tone", on))
-        v.addWidget(self.o_tone)
-
-        srow = QHBoxLayout()
-        self.summary = _lab("")
-        srow.addWidget(self.summary, 1)
-        self.nolyr = _btn("Без текста…", "small")
-        self.nolyr.setToolTip("Треки без текста с таймингами — найти текст вручную")
-        self.nolyr.clicked.connect(self._open_no_lyrics)
-        self.nolyr.hide()
-        srow.addWidget(self.nolyr, 0, Qt.AlignmentFlag.AlignTop)
-        v.addLayout(srow)
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(False)
-        self.progress.setRange(0, 1000)
-        self.progress.hide()
-        v.addWidget(self.progress)
-        self.status = _lab("", "PhMuted")
-        v.addWidget(self.status)
-        row = QHBoxLayout()
-        self.go = _btn("Синхронизировать", "primary")
-        self.go.clicked.connect(self.start)
-        row.addWidget(self.go)
-        self.stop = _btn("Остановить", "secondary")
-        self.stop.clicked.connect(self._cancel.set)
-        self.stop.hide()
-        row.addWidget(self.stop)
-        row.addStretch(1)
-        self.apk = _btn("ECHOES Lite на карту…", "ghost")
-        self.apk.clicked.connect(self._put_apk)
-        row.addWidget(self.apk)
-        self.ej = _btn("Извлечь карту", "secondary")
-        self.ej.clicked.connect(self._eject)
-        row.addWidget(self.ej)
-        v.addLayout(row)
-
-        self._replan = QTimer(self)
-        self._replan.setSingleShot(True)
-        self._replan.setInterval(250)
-        self._replan.timeout.connect(self._make_plan)
-        self._watch = QTimer(self)                                    # вставили / вынули карту — заметить самим
-        self._watch.setInterval(2500)
-        self._watch.timeout.connect(self._poll_drives)
-        self._watch.start()
-        self.destroyed.connect(lambda *_: self._cancel.set())
-        self._tab = st.get("tab", "pl")
-        self._set_mode(st.get("mode", "all"), save=False)
-        self.refresh_drives()
-
-    # ── настройки ── #
-    def cfg(self) -> dict:
-        s = getattr(self.win, "settings", None)
-        if not isinstance(s, dict):
-            return {}
-        c = s.get("card_sync")
-        if not isinstance(c, dict):
-            c = s["card_sync"] = {}
-        return c
-
-    def _save(self):
-        try:
-            self.win._schedule_settings_save()
-        except Exception:                                             # noqa: BLE001
-            pass
-
-    def _opt(self, k, on):
-        self.cfg()[k] = bool(on)
-        self._save()
-        self._replan.start()
-
-    # ── карта ── #
-    def dest(self) -> Path | None:
-        c = self.cfg()
-        if c.get("custom"):
-            return Path(c["custom"])
-        i = self.drive_box.currentIndex()
-        if 0 <= i < len(self.drives):
-            return Path(self.drives[i]["root"]) / (c.get("sub") or DEFAULT_SUB)
-        return None
-
-    def refresh_drives(self):
-        self.drives = removable_drives()
-        want = self.cfg().get("drive", "")
-        self.drive_box.blockSignals(True)
-        self.drive_box.clear()
-        for d in self.drives:
-            self.drive_box.addItem(f"{drive_title(d)} · {d.get('fs') or ''} · {human(d['total'])}")
-        if not self.drives:
-            self.drive_box.addItem("Карта не найдена — вставьте её в компьютер")
-        idx = next((i for i, d in enumerate(self.drives) if d["root"] == want), 0)
-        self.drive_box.setCurrentIndex(idx)
-        self.drive_box.blockSignals(False)
-        self._drive_changed(idx)
-
-    def _poll_drives(self):
-        if self._busy or not self.isVisible():
-            return
-        if [d["root"] for d in removable_drives()] != [d["root"] for d in self.drives]:
-            self.refresh_drives()
-
-    def _drive_changed(self, i):
-        if 0 <= i < len(self.drives) and not self.cfg().get("custom"):
-            self.cfg()["drive"] = self.drives[i]["root"]
-            self._save()
-        d = self.dest()
-        if d is None:
-            self.dest_lab.setText("Нет карты. Если телефон подключён кабелем — вставьте карту в картридер "
-                                  "или выберите папку кнопкой «Другая папка…».")
-        else:
-            extra = " · своя папка (кнопка «Другая папка…» → «Отмена» вернёт карту)" if self.cfg().get("custom") else ""
-            self.dest_lab.setText(f"Папка на карте: {d}{extra}")
-        self._replan.start()
-
-    def _pick_folder(self):
-        start = str(self.dest() or "")
-        f = QFileDialog.getExistingDirectory(self, "Папка с музыкой на карте", start)
-        c = self.cfg()
-        if not f:
-            if c.pop("custom", None) is not None:
-                self._save()
-                self._drive_changed(self.drive_box.currentIndex())
-            return
-        f = str(Path(f))
-        root = next((d["root"] for d in self.drives if f.upper().startswith(d["root"].upper())), None)
-        if root is not None:                                          # папка на той же карте — запомнить как подпапку
-            c.pop("custom", None)
-            c["drive"], c["sub"] = root, (f[len(root):] or DEFAULT_SUB)
-            self.refresh_drives()
-        else:
-            c["custom"] = f
-            self._drive_changed(self.drive_box.currentIndex())
-        self._save()
-
-    # ── выбор ── #
-    def _set_mode(self, m, save=True):
-        self.b_all.setChecked(m == "all")
-        self.b_pick.setChecked(m == "pick")
-        self.pick.setVisible(m == "pick")
-        self.filler.setVisible(m != "pick")
-        for b in self.tabs.values():
-            b.setVisible(m == "pick")
-        if save:
-            self.cfg()["mode"] = m
-            self._save()
-        if m == "pick":
-            self._set_tab(self._tab)
-        self._replan.start()
-
-    def _set_tab(self, k):
-        self._tab = k
-        for kk, b in self.tabs.items():
-            b.setChecked(kk == k)
-        self.cfg()["tab"] = k
-        self._fill()
-
-    def _groups(self, k) -> list[tuple[str, str, int]]:
-        """(ключ, подпись, сколько треков) для вкладки."""
-        lib = [t for t in getattr(self.win, "library", []) or [] if isinstance(t, dict)]
-        if k == "tr":                                                 # отдельные треки: «исполнитель — название»
-            out, seen = [], set()
-            for t in lib:
-                p = str(t.get("path") or "")
-                if not p or key(p) in seen or Path(p).suffix.lower() not in AUDIO:
-                    continue
-                seen.add(key(p))
-                who, name = str(t.get("artist") or "").strip(), str(t.get("title") or "").strip() or Path(p).stem
-                tag = "   [FLAC]" if p.lower().endswith(".flac") else ""
-                out.append((key(p), (f"{who} — {name}" if who else name) + tag, -1))
-            out.sort(key=lambda x: x[1].lower())
-            return out
-        if k == "pl":
-            out = []
-            for name, v in (getattr(self.win, "playlists", {}) or {}).items():
-                out.append((name, str(name), len(_pl_tracks(v))))
-            return out
-        groups: dict[str, list] = {}
-        for t in lib:
-            g = artist_key(t) if k == "ar" else album_key(t)
-            if g:
-                groups.setdefault(g, []).append(t)
-        out = []
-        for g, ts in groups.items():
-            if k == "ar":
-                out.append((g, str(ts[0].get("artist") or "").strip(), len(ts)))
-            else:
-                art = {str(t.get("artist") or "").strip() for t in ts}
-                who = next(iter(art)) if len(art) == 1 else "разные исполнители"
-                out.append((g, f"{str(ts[0].get('album') or '').strip()} — {who}", len(ts)))
-        out.sort(key=lambda x: x[1].lower())
-        return out
-
-    def _fill(self):
-        chosen = set(self.cfg().get(self._tab) or ())
-        self.list.blockSignals(True)
-        self.list.clear()
-        for g, text, n in self._groups(self._tab):
-            it = QListWidgetItem(text if n < 0 else f"{text}   ·   {tracks_word(n)}")
-            it.setData(_ROLE, g)
-            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Checked if g in chosen else Qt.CheckState.Unchecked)
-            self.list.addItem(it)
-        if not self.list.count():
-            it = QListWidgetItem({"pl": "Плейлистов пока нет", "ar": "Исполнителей нет",
-                                  "al": "Альбомов нет — у треков не указан альбом",
-                                  "tr": "Медиатека пуста"}[self._tab])
-            it.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.list.addItem(it)
-        self.list.blockSignals(False)
-        self._filter(self.find.text())
-
-    def _filter(self, text):
-        q = (text or "").strip().lower()
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            it.setHidden(bool(q) and q not in it.text().lower())
-
-    def _item_changed(self, it):
-        g = it.data(_ROLE)
-        if g is None:
-            return
-        cur = list(self.cfg().get(self._tab) or [])
-        if it.checkState() == Qt.CheckState.Checked and g not in cur:
-            cur.append(g)
-        elif it.checkState() != Qt.CheckState.Checked and g in cur:
-            cur.remove(g)
-        self.cfg()[self._tab] = cur
-        self._save()
-        self._replan.start()
-
-    def selection(self) -> dict:
-        c = self.cfg()
-        return {"mode": c.get("mode", "all"), "pl": c.get("pl") or [], "ar": c.get("ar") or [],
-                "al": c.get("al") or [], "tr": c.get("tr") or []}
-
-    # ── план ── #
-    def _make_plan(self):
-        if self._busy:
-            return
-        d = self.dest()
-        self._gen += 1
-        gen = self._gen
-        if d is None:
-            self.plan = None
-            self._show_plan(None, None)
-            return
-        lib = list(getattr(self.win, "library", []) or [])
-        pls = dict(getattr(self.win, "playlists", {}) or {})
-        sel, tags, prune = self.selection(), self.o_tags.isChecked(), self.o_prune.isChecked()
-        mx = mx_sig(self.o_down.isChecked(), self.o_declip.isChecked())
-        cache = lyrics_cache(self.win) if self.o_lyr.isChecked() else None
-        self.summary.setText("Сверяю карту с медиатекой…")
-
-        def work():
-            try:
-                tracks = select_tracks(lib, pls, sel)
-                plan = make_plan(tracks, d, tags, prune, mx)
-                plan.n_sel = len(tracks)
-                if cache is not None:
-                    plan.no_lyr, plan.n_net = lyrics_counts(tracks, cache)
-            except Exception as e:                                    # noqa: BLE001
-                print("[card] plan:", e)
-                plan = None
-            self._bridge.emit(lambda: gen == self._gen and self._show_plan(plan, d))
-        threading.Thread(target=work, daemon=True, name="card-plan").start()
-
-    def _alive(self) -> bool:
-        from PyQt6 import sip
-        return not sip.isdeleted(self)
-
-    def _show_plan(self, plan, d):
-        if not self._alive():
-            return
-        self.plan = plan
-        if plan is None:
-            self.bar.set_parts([])
-            for w in (self.l_music, self.l_add, self.l_other, self.l_free):
-                w.lab.setText("")
-            self.summary.setText("Выберите карту." if d is None else "Не получилось прочитать карту.")
-            self._sync_buttons()
-            return
-        used = plan.total - plan.free if plan.total > 0 else 0
-        other = max(0, used - plan.music_bytes)
-        add = max(0, plan.add_bytes)
-        free_after = max(0, plan.free - plan.add_bytes) if plan.free >= 0 else 0
-        self.bar.set_parts([(plan.music_bytes + min(0, plan.add_bytes), C_MUSIC), (add, C_ADD),
-                            (other, C_OTHER), (free_after, C_FREE)] if plan.total > 0 else [])
-        self.l_music.lab.setText(f"Музыка ECHOES · {human(plan.music_bytes)}")
-        self.l_add.lab.setText(f"Добавится · {human(add)}" if plan.add_bytes >= 0
-                               else f"Освободится · {human(-plan.add_bytes)}")
-        self.l_other.lab.setText(f"Другое · {human(other)}")
-        self.l_free.lab.setText(f"Свободно · {human(plan.free)}" if plan.free >= 0 else "Свободно · ?")
-        new = sum(1 for _t, _n, w in plan.copy if w == "new")
-        upd = len(plan.copy) - new
-        parts = [f"Выбрано: {tracks_word(getattr(plan, 'n_sel', 0))}", f"на карте сейчас: {plan.on_card}"]
-        if new:
-            parts.append(f"докопировать: {new} ({human(plan.copy_bytes)})")
-        if upd:
-            parts.append(f"обновить: {upd}")
-        if plan.remove:
-            parts.append(f"убрать: {len(plan.remove)}")
-        if not getattr(plan, "n_sel", 0):
-            parts.append("ничего не выбрано — отметьте плейлисты, исполнителей или альбомы")
-        elif not plan.copy and not plan.remove:
-            parts.append("всё уже на карте — «Синхронизировать» обновит плейлисты и обложки")
-        text = " · ".join(parts) + "."
-        n_sel = getattr(plan, "n_sel", 0)
-        lyr_on = self.o_lyr.isChecked() and n_sel > 0
-        if lyr_on:
-            text += f" Тексты с таймингами: {n_sel - len(plan.no_lyr)} из {n_sel}"
-            if plan.n_net and self.o_net.isChecked():
-                text += f", ещё {plan.n_net} поищу в интернете при синхронизации"
-            text += "."
-        self.nolyr.setVisible(lyr_on and bool(plan.no_lyr))
-        self.nolyr.setText(f"Без текста: {len(plan.no_lyr)}…")
-        if plan.stale:
-            text += (f" Ещё {tracks_word(len(plan.stale))} на карте сняты с выбора — их уберёт галочка "
-                     "«Убирать с карты…».")
-        if not plan.fits:
-            text += (f" Не влезает: не хватает {human(plan.add_bytes - plan.free + RESERVE)} — снимите часть "
-                     "выбора или включите «Убирать с карты…».")
-        self.summary.setText(text)
-        self._sync_buttons()
-
-    def _sync_buttons(self):
-        ok = (self.plan is not None and self.plan.fits and not self._busy
-              and getattr(self.plan, "n_sel", 0) > 0)              # пустой выбор + «Убирать» не стирает всю карту
-        self.go.setEnabled(ok)
-        self.ej.setEnabled(not self._busy and bool(self.drives) and not self.cfg().get("custom"))
-        self.apk.setEnabled(not self._busy and self.dest() is not None)
-        for w in (self.b_all, self.b_pick, self.o_tags, self.o_prune, self.o_lyr, self.o_down, self.o_declip, self.o_tone,
-                  self.drive_box, self.list):
-            w.setEnabled(not self._busy)
-        self.o_net.setEnabled(not self._busy and self.o_lyr.isChecked())
-
-    # ── синхронизация ── #
-    def start(self):
-        plan = self.plan
-        if plan is None or self._busy or not plan.fits or not getattr(plan, "n_sel", 0):
-            return
-        self._busy = True
-        self._cancel.clear()
-        self._sync_buttons()
-        self.go.hide()
-        self.stop.show()
-        self.progress.setValue(0)
-        self.progress.show()
-        self.status.setText("Начинаю…")
-        known = known_tracks(getattr(self.win, "library", []), getattr(self.win, "playlists", {}))
-        pls = dict(getattr(self.win, "playlists", {}) or {})
-        tags = self.o_tags.isChecked()
-        lyr, net = self.o_lyr.isChecked(), self.o_net.isChecked()
-        down, declip, tone = self.o_down.isChecked(), self.o_declip.isChecked(), self.o_tone.isChecked()
-        cache = lyrics_cache(self.win) if lyr else None
-        token = str((getattr(self.win, "settings", {}) or {}).get("genius_token", "") or "")
-        cancel, bridge, win = self._cancel, self._bridge, self.win
-
-        def prog(frac, text):
-            bridge.emit(lambda: self._progress(frac, text))
-
-        def remember(batch):                                          # найденное — в кэш текстов ECHOES
-            bridge.emit(lambda b=list(batch): remember_lyrics(win, b))
-
-        def work():
-            try:
-                res = sync(plan, known, pls, tags, cancel, prog, lyr, cache, net, remember, token, down, declip, tone)
-            except Exception as e:                                    # noqa: BLE001
-                print("[card] sync:", e)
-                res = {"error": str(e)}
-            bridge.emit(lambda: self._done(res))
-        threading.Thread(target=work, daemon=True, name="card-sync").start()
-
-    def _progress(self, frac, text):
-        if not self._alive():
-            return
-        self.progress.setValue(int(1000 * max(0.0, min(1.0, frac))))
-        self.status.setText(text)
-
-    def _done(self, res):
-        if not self._alive():
-            return
-        self.progress.hide()
-        self._busy = False
-        self.stop.hide()
-        self.go.show()
-        if res.get("error"):
-            text = f"Синхронизация прервалась: {res['error']}"
-        elif res.get("gone"):
-            text = "Карта отключилась. Вставьте её снова и нажмите «Синхронизировать» — продолжу с того же места."
-        else:
-            bits = []
-            if res["copied"]:
-                bits.append(f"скопировано {tracks_word(res['copied'])}")
-            if res["updated"]:
-                bits.append(f"обновлено {res['updated']}")
-            if res["removed"]:
-                bits.append(f"убрано {res['removed']}")
-            bits.append(f"обложек {res['covers']}")
-            if res.get("toned"):
-                bits.append(f"поправок тембра {res['toned']}")
-            if self.o_lyr.isChecked():
-                bits.append(f"текстов {res.get('lyrics', 0)}"
-                            + (f" (новых из интернета: {res['found']})" if res.get("found") else ""))
-            head = "Остановлено" if res["cancelled"] else "Карта заполнилась" if res["full"] else "Готово"
-            text = f"{head}: " + ", ".join(bits) + "."
-            if res["full"]:
-                text += " Карта заполнена — снимите часть выбора."
-            if res.get("offline"):
-                text += f" Нет интернета — тексты для {tracks_word(res['offline'])} поищу в следующий раз."
-            if res["failed"]:
-                text += f" Не вышло: {len(res['failed'])} — " + "; ".join(n for n, _e in res["failed"][:3])
-            if not res["cancelled"] and not res["full"]:
-                text += " Можно нажать «Извлечь карту» и вставить её в телефон."
-            try:
-                self.win._toast("Музыка на карте обновлена" if not res["cancelled"] else "Синхронизация остановлена")
-            except Exception:                                         # noqa: BLE001
-                pass
-        self.status.setText(text)
-        self._make_plan()
-
-    def _open_no_lyrics(self):
-        plan = self.plan
-        if plan is None or not plan.no_lyr or self._busy:
-            return
-        dlg = NoLyricsDialog(self.win, plan.no_lyr, on_found=lambda: self._alive() and self._replan.start())
-        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self._nolyr_dlg = dlg
-        try:
-            import inapp
-            inapp.present(self.win, dlg, "Треки без текста")
-        except Exception:                                             # noqa: BLE001
-            dlg.show()
-
-    def _eject(self):
-        i = self.drive_box.currentIndex()
-        if self._busy or not 0 <= i < len(self.drives):
-            return
-        root = self.drives[i]["root"]
-        self.status.setText("Извлекаю карту…")
-        self.ej.setEnabled(False)
-        bridge = self._bridge
-
-        def work():
-            err = eject(root)
-            bridge.emit(lambda: self._ejected(root, err))
-        threading.Thread(target=work, daemon=True, name="card-eject").start()
-
-    def _ejected(self, root, err):
-        if not self._alive():
-            return
-        self.status.setText(f"Не получилось извлечь: {err}" if err else
-                            f"Карту {root.rstrip(chr(92))} можно доставать и вставлять в телефон.")
-        self.refresh_drives()
-
-    def _put_apk(self):
-        d = self.dest()
-        if d is None:
-            return
-        start = self.cfg().get("apk") or str(Path.home() / "Downloads" / "ECHOES_PHONE" / "android" / "build")
-        f, _ = QFileDialog.getOpenFileName(self, "ECHOES Lite (APK)", start, "Android (*.apk)")
-        if not f:
-            return
-        self.cfg()["apk"] = str(Path(f).parent)
-        self._save()
-        try:
-            shutil.copy2(f, Path(d.anchor) / Path(f).name)
-            self.status.setText(f"{Path(f).name} — в корне карты. На телефоне: «Мои файлы» → карта → нажать на APK.")
-        except OSError as e:
-            self.status.setText(f"APK не скопирован: {e}")
-
-
-class CardSyncDialog(QDialog):
-    def __init__(self, win):
-        super().__init__(win)
-        self.setWindowTitle("Музыка на телефон")
-        self.resize(760, 720)
-        ph, _pw = _ph()
-        if ph is not None and getattr(win, "settings", {}).get("ya_layout", "phantom") == "phantom":
-            try:
-                self.setStyleSheet(ph.app_qss() + ph.qss() + f"QDialog{{background:{ph.BG_RAISED};}}")
-            except Exception:                                         # noqa: BLE001
-                pass
-        v = QVBoxLayout(self)                                         # заголовок и «×» / «‹ Назад» — у панели
-        v.setContentsMargins(22, 16, 22, 18)
-        self.tool = CardSync(win, self)
-        v.addWidget(self.tool, 1)
-
-    def done(self, r):
-        if self.tool._busy:                                           # не бросать копирование на полпути
-            self.tool._cancel.set()
-        super().done(r)
-
-
 def open_page(win):
-    """Настройки → Медиатека → «Музыка на телефон». В Phantom — страницей внутри настроек (с «‹ Назад»)."""
-    dlg = getattr(win, "_card_sync_dlg", None)
-    try:
-        if dlg is not None and dlg.isVisible():
-            dlg.raise_()
-            return dlg
-    except RuntimeError:
-        pass
-    dlg = CardSyncDialog(win)
-    dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-    win._card_sync_dlg = dlg
-    dlg.destroyed.connect(lambda *_: setattr(win, "_card_sync_dlg", None))
-    try:
-        import inapp
-        inapp.present(win, dlg, "Музыка на телефон")
-    except Exception:                                                 # noqa: BLE001
-        dlg.show()
-    return dlg
+    """«Маленький плеер» (pocket_page) — из настроек, даже если раздел в меню выключен."""
+    win._ya.show_page("pocket")

@@ -525,10 +525,31 @@ class Peer:
         self.last_rx = time.time()
         self._last_rx_mono = time.monotonic()
         self.alive = True
+        self.sec = None                                        # шифрование связи с телефоном (см. secure)
+
+    def secure(self, key, mine, theirs):
+        """Свой телефон по домашней сети: каждая строка зашифрована ключом пары. Подслушать нельзя, выдать себя за
+        ПК или телефон — тоже; mine/theirs — случайные числа этого соединения: старую запись повторить не выйдет."""
+        self.sec = {"key": key, "mine": mine, "theirs": theirs, "out": 0, "in": 0}
+
+    def unwrap(self, obj: dict):
+        """Расшифрованное сообщение или None — чужое, повтор или открытый текст."""
+        from net_crypto import open_
+        s = self.sec
+        d = open_(s["key"], str(obj.get("c") or "")) if obj.get("t") == "sec" else None
+        if not d or d.get("n") != s["mine"] or not isinstance(d.get("i"), int) or d["i"] <= s["in"] or \
+                not isinstance(d.get("m"), dict):
+            return None
+        s["in"] = d["i"]
+        return d["m"]
 
     async def send(self, obj: dict):
         if not self.alive:
             return
+        if self.sec is not None:
+            from net_crypto import seal
+            self.sec["out"] += 1
+            obj = {"t": "sec", "c": seal(self.sec["key"], {"n": self.sec["theirs"], "i": self.sec["out"], "m": obj})}
         try:
             self.w.write((json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
             await self.w.drain()
@@ -1095,7 +1116,7 @@ class NetNode:
                 w.close()
                 return
             nonce = secrets.token_hex(16)
-            await self._send_raw(w, {"t": "hello", "v": PROTO, "onion": self.me.onion, "nonce": nonce})
+            await self._send_raw(w, {"t": "hello", "v": PROTO, "onion": self.me.onion, "nonce": nonce, "sec": 1})
             auth = await _read_json(r, 60)
             onion = normalize_code(str(auth.get("onion", "")))
             if auth.get("t") != "auth" or not onion or onion == self.me.onion or \
@@ -1109,7 +1130,10 @@ class NetNode:
                 w.close()
                 return
             await self._send_raw(w, {"t": "welcome"})
-            await self._serve(Peer(onion, r, w, False, via))
+            peer = Peer(onion, r, w, False, via)
+            if isinstance(auth.get("sec"), str) and 16 <= len(auth["sec"]) <= 64:   # телефон: дальше только шифром
+                peer.secure(self._env_key(onion), nonce, auth["sec"])
+            await self._serve(peer)
         except Exception as e:                                 # noqa: BLE001
             self.log(f"[net] incoming: {type(e).__name__} {e}")
             try:
@@ -1181,6 +1205,10 @@ class NetNode:
                     msg = await _read_json(p.r, DEAD_AFTER)
                 except (ValueError, UnicodeDecodeError):
                     continue
+                if getattr(p, "sec", None) is not None:
+                    msg = p.unwrap(msg)
+                    if msg is None:
+                        continue
                 self._received(p)
                 try:
                     await self._handle(p, msg)
@@ -1289,7 +1317,7 @@ class NetNode:
                 await self._greet(p)
                 self.emit("contacts")
                 return
-            if self._devpair(o, m.get("note"), clip(m.get("name"), MAX_NAME)):
+            if self._devpair(o, m.get("note"), clip(m.get("name"), MAX_NAME), m.get("dev")):
                 return                                         # своё второе устройство (net_devsync)
             if len(self.store.contacts("pending_in")) >= 50:
                 return
@@ -1325,6 +1353,9 @@ class NetNode:
                 (o == self.room_guest and t in ("room_state", "room_chat", "pong", "voice", "track_file",
                                                 "file_chunk", "file_end", "file_err"))
             if not ok:
+                if t == "devsync" and not getattr(p, "_unpaired", False):   # телефон, который здесь уже отвязали
+                    p._unpaired = True
+                    await p.send({"t": "devunpair"})
                 return
         if isinstance(m.get("vc"), list):
             self.__dict__.setdefault("voice_caps", {})[o] = [str(x)[:12] for x in m["vc"][:4]]
@@ -1533,7 +1564,7 @@ class NetNode:
                                                       "name": clip(m.get("name"), MAX_NAME), "emo": clip(m.get("emo"), 8),
                                                       "sec": float(clean_sec(m.get("sec"), 36000) or 0),
                                                       "ts": _num(m.get("ts"))}})
-        elif t in ("devsync", "devpair"):                     # синхронизация своих ПК (net_devsync)
+        elif t in ("devsync", "devpair", "devunpair"):                     # синхронизация своих ПК (net_devsync)
             if self.is_friend(o):
                 self.emit("devsync", {"from": o, "m": m})
         elif t in ("devfeed_req", "devfeed", "devfeed_upd", "devfeed_del", "dev_act", "dev_act_ok"):
@@ -1727,7 +1758,7 @@ class NetNode:
         else:
             self.emit("toast", "Заявка отправится, как только появится связь (Tor или Nostr)")
 
-    def _devpair(self, o, note, name="") -> bool:
+    def _devpair(self, o, note, name="", dev="") -> bool:
         """Заявка со своего второго ПК с действующим кодом привязки — принять сразу (net_devsync)."""
         note = str(note or "")
         if not note.startswith("ECHOES-SYNC:"):
@@ -1735,7 +1766,7 @@ class NetNode:
         import net_devsync
         if not net_devsync.pair_ok(self, note.split(":", 1)[1].strip()):
             return False
-        net_devsync.add_device(self, o)
+        net_devsync.add_device(self, o, phone=dev == "phone")
         self.store.upsert_contact(o, name=name or "", last_seen=time.time())
         self.accept(o)
         self.emit("notify", {"kind": "request", "title": name or "Ваш ПК", "text": "привязан для синхронизации",
@@ -3064,7 +3095,9 @@ class NetNode:
             if npk:
                 self.store.upsert_contact(src, npk=npk)
             return
-        if self._devpair(src, obj.get("note"), name):
+        if self._devpair(src, obj.get("note"), name, obj.get("dev")):
+            if npk:
+                self.store.upsert_contact(src, npk=npk)
             return
         if len(self.store.contacts("pending_in")) >= 50:
             return

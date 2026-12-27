@@ -44,6 +44,7 @@ ST_COLOR = {"none": "#ff6b6b", "error": "#ff6b6b", "done": "#3ddc84", "have": "#
 class SpotifyImportDialog(QDialog):
     _fetched = pyqtSignal(object, object)            # (name, tracks) | (None, error)
     _matched = pyqtSignal(int, object, str, int)          # row, track|None, state
+    _list_got = pyqtSignal(object, object)                # плейлист профиля, (название, треки, полный?) | None
 
     def __init__(self, win, parent=None, provider='spotify'):
         super().__init__(parent or win)
@@ -75,6 +76,7 @@ class SpotifyImportDialog(QDialog):
         hint.setWordWrap(True)
         hint.setObjectName("Sub")
         lay.addWidget(hint)
+        self._link_ui=[hint]                                   # всё про ссылку: в своём аккаунте не нужно
         row = QHBoxLayout()
         self.url = QLineEdit()
         self.url.setPlaceholderText(platform_import.PROVIDERS[provider][1] if provider in platform_import.PROVIDERS else
@@ -86,6 +88,7 @@ class SpotifyImportDialog(QDialog):
         self.btn_fetch.clicked.connect(self._fetch)
         row.addWidget(self.btn_fetch)
         lay.addLayout(row)
+        self._link_ui+=[self.url,self.btn_fetch]
         if provider=='auto':                          # какие площадки понимает: щелчок — пример ссылки
             from PyQt6.QtWidgets import QWidget
             from yamusic_theme import FlowLayout
@@ -100,12 +103,25 @@ class SpotifyImportDialog(QDialog):
             note=QLabel(self.t('Без токенов и входа в аккаунт. Если сервис скрывает список, загрузите TXT/M3U со строками «Исполнитель — Название». Неполный список будет отмечен.',
                 'No tokens or account login. If the service hides the list, load a TXT/M3U file with Artist — Title entries. Partial lists are marked.'))
             note.setWordWrap(True);lay.addWidget(note)
-            file_button=QPushButton(self.t('Загрузить список из файла…','Load track list from file…'));file_button.clicked.connect(self._load_list_file);lay.addWidget(file_button)
+            file_button=QPushButton(self.t('Загрузить список из файла…','Load track list from file…'));file_button.clicked.connect(self._load_list_file);lay.addWidget(file_button);self._link_ui+=[note,file_button]
         row = QHBoxLayout()
-        row.addWidget(QLabel(self.t('Плейлист в плеере:','Playlist in ECHOES:')))
+        pl_label=QLabel(self.t('Плейлист в плеере:','Playlist in ECHOES:'));row.addWidget(pl_label)
         self.pl_name = QLineEdit()
+        self._link_ui+=[pl_label,self.pl_name]
         row.addWidget(self.pl_name, 1)
         lay.addLayout(row)
+        from PyQt6.QtWidgets import QCheckBox
+        row = QHBoxLayout()
+        self.c_like = QCheckBox(self.t('Поставить лайк всем трекам','Like every track'))
+        self.c_auto = QCheckBox(self.t('Раз в день добавлять новые треки','Add new tracks daily'))
+        self.c_auto.setChecked(True)
+        for c in (self.c_like, self.c_auto):
+            c.setStyleSheet('QCheckBox{color:#eef2fa;background:transparent;}')
+            row.addWidget(c)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self._src = ('', '')                                   # площадка и ссылка показанного списка
+        self._lists = None                                     # плейлисты профиля Яндекс Музыки
         self.status = QLabel("")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
@@ -115,8 +131,12 @@ class SpotifyImportDialog(QDialog):
         self.bar.setRange(0, 100)
         lay.addWidget(self.bar)
         row = QHBoxLayout()
+        self.btn_online = QPushButton(self.t('Добавить и слушать онлайн','Add and stream'))
+        self.btn_online.setObjectName("AccentBtn")
+        self.btn_online.setToolTip(self.t('Плейлист появится сразу, файлы не качаются','The playlist appears at once, nothing is downloaded'))
+        self.btn_online.setEnabled(False)
+        self.btn_online.clicked.connect(self._add_online)
         self.btn_go = QPushButton(self.t('Скачать всё','Download all'))
-        self.btn_go.setObjectName("AccentBtn")
         self.btn_go.setEnabled(False)
         self.btn_go.clicked.connect(self._start)
         self.btn_stop = QPushButton(self.t('Остановить поиск','Stop matching'))
@@ -124,6 +144,7 @@ class SpotifyImportDialog(QDialog):
         self.btn_stop.clicked.connect(self._stop)
         close = QPushButton(self.t('Закрыть','Close'))
         close.clicked.connect(self.hide)
+        row.addWidget(self.btn_online)
         row.addWidget(self.btn_go)
         row.addWidget(self.btn_stop)
         row.addStretch(1)
@@ -131,6 +152,7 @@ class SpotifyImportDialog(QDialog):
         lay.addLayout(row)
         self._fetched.connect(self._on_fetched)
         self._matched.connect(self._on_matched)
+        self._list_got.connect(self._on_list)
 
     # ── список треков ── #
 
@@ -155,6 +177,12 @@ class SpotifyImportDialog(QDialog):
                                      ', '.join(v[0] for v in platform_import.PROVIDERS.values()))
                 if self.provider=='auto':
                     self.brand=platform_import.PROVIDERS[provider][0]
+                self._src_next=(provider,url)
+                import playlist_sync
+                login=playlist_sync.yandex_profile(url)
+                if login:                                      # ссылка на профиль — все открытые плейлисты разом
+                    self._fetched.emit(login,{'playlists':playlist_sync.yandex_playlists(login)})
+                    return
                 if provider=='spotify':name, tracks = online_search.spotify_tracks(url, cid, sec)
                 elif provider in ('yandex','vk'):
                     from service_playlist_import import fetch
@@ -173,6 +201,12 @@ class SpotifyImportDialog(QDialog):
             self.status.setText(self.t('Не получилось: ','Could not import: ')+str(tracks))
             return
         warning=''
+        self._src=self.__dict__.pop('_src_next',('',''))
+        self._lists=None
+        if isinstance(tracks,dict) and 'playlists' in tracks:
+            self._show_lists(name,tracks['playlists'])
+            return
+        self.pl_name.setEnabled(True)
         if isinstance(tracks,dict):warning=tracks.get('warning','');tracks=tracks.get('tracks',[])
         self.tracks = list(tracks)
         self.states = [""] * len(self.tracks)
@@ -189,7 +223,91 @@ class SpotifyImportDialog(QDialog):
                                   f'{name}: {len(self.tracks)} tracks. About {(len(self.tracks)*SEC_PER_TRACK+59)//60} min.')+' '+warning)
         self.btn_go.setText(self.t('Скачать всё','Download all'))
         self.btn_go.setEnabled(bool(self.tracks))
+        self.btn_online.setEnabled(bool(self.tracks))
         self.bar.setValue(0)
+
+    # ── без скачивания: плейлист сразу, треки играют онлайн ── #
+
+    def show_account(self, name, lists):
+        """Свои плейлисты Яндекс Музыки (вход в аккаунт): сразу список с галочками, без ссылки."""
+        self._show_lists(name, lists)
+        for w in self._link_ui:
+            w.hide()
+        self.btn_online.setFocus()
+        self.status.setText(self.t(f'Плейлистов в аккаунте «{name}»: {len(lists)}. Отметьте нужные — они добавятся все сразу, файлы не качаются.',
+                                   f'{name}: {len(lists)} playlists. Tick the ones you need; nothing is downloaded.'))
+
+    def _show_lists(self, login, lists):
+        """Ссылка на профиль Яндекс Музыки: отметить, какие открытые плейлисты перенести."""
+        self._lists = lists
+        self.tracks = []
+        self.pl_name.setText('')
+        self.pl_name.setEnabled(False)
+        self.list.clear()
+        for p in lists:
+            it = QListWidgetItem(p['title'] + (self.t(f"   ·   треков: {p['count']}", f"   ·   {p['count']} tracks") if p['count'] else ''))
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if len(lists) <= 40 else Qt.CheckState.Unchecked)
+            self.list.addItem(it)
+        self.status.setText(self.t(f'Открытых плейлистов у «{login}»: {len(lists)}. Отметьте нужные — они добавятся все сразу.',
+                                   f'{login}: {len(lists)} public playlists. Tick the ones you need.'))
+        self.btn_go.setEnabled(False)
+        self.btn_online.setEnabled(True)
+        self.bar.setValue(0)
+
+    def _add_online(self):
+        if self._running or getattr(self,'_fetching',False):return
+        if self._lists is not None:
+            self._add_lists()
+            return
+        if not self.tracks:return
+        import playlist_sync
+        name=self.pl_name.text().strip() or self.brand
+        self.pl_name.setText(name)
+        added=playlist_sync.install(self.win).create(name,self.tracks,*self._src,auto=self.c_auto.isChecked())
+        liked=self._like_all([name])
+        mine=sum(1 for t in added if not t.get('stream'))
+        self.status.setText(self.t(f'Готово: в «{name}» добавлено {len(added)} (из вашей коллекции — {mine}, онлайн — {len(added)-mine}).',
+                                   f'Done: {len(added)} added to {name} ({mine} from your library, {len(added)-mine} online).')+liked)
+
+    def _like_all(self,names):
+        if not self.c_like.isChecked():return ''
+        shell=getattr(self.win,'_ya',None)
+        if shell is None:return ''
+        n=sum(shell.like_playlist(x,quiet=True) for x in names)
+        return self.t(f' Лайков поставлено: {n}.',f' Liked: {n}.')
+
+    def _add_lists(self):
+        picked=[p for i,p in enumerate(self._lists) if self.list.item(i).checkState()==Qt.CheckState.Checked]
+        if not picked:return
+        self._fetching=True
+        self.btn_online.setEnabled(False);self.btn_fetch.setEnabled(False)
+        self._batch=[];self._batch_total=len(picked)
+
+        def work():
+            import playlist_sync
+            for p in picked:
+                try:res=playlist_sync.fetch(self.win,p.get('provider','yandex'),p['url'])
+                except Exception as e:                   # noqa: BLE001
+                    print('[import]',p['title'],e);res=None
+                self._list_got.emit(p,res)
+        threading.Thread(target=work,daemon=True).start()
+
+    def _on_list(self,p,res):
+        import playlist_sync
+        name=p['title']
+        if res is not None and res[1]:
+            if name=='Мне нравится':name=self.t('Мне нравится — Яндекс','Liked — Yandex')
+            playlist_sync.install(self.win).create(name,res[1],p.get('provider','yandex'),p['url'],auto=self.c_auto.isChecked())
+        self._batch.append((name,res is not None and bool(res[1])))
+        done=len(self._batch);self.bar.setValue(int(done/self._batch_total*100))
+        self.status.setText(self.t(f'Переношу плейлисты: {done} из {self._batch_total}',f'Playlists: {done} of {self._batch_total}'))
+        if done<self._batch_total:return
+        self._fetching=False
+        self.btn_online.setEnabled(True);self.btn_fetch.setEnabled(True)
+        good=[n for n,ok in self._batch if ok];bad=[n for n,ok in self._batch if not ok]
+        self.status.setText(self.t(f'Готово: плейлистов добавлено — {len(good)}.',f'Done: {len(good)} playlists added.')
+                            +(self.t(' Закрыты или пусты: ',' Closed or empty: ')+', '.join(bad)+'.' if bad else '')+self._like_all(good))
 
     def _load_list_file(self):
         if self._running or getattr(self,'_fetching',False):return
@@ -254,6 +372,9 @@ class SpotifyImportDialog(QDialog):
         self._cancel.clear()
         self.btn_go.setEnabled(False)
         self.btn_stop.setEnabled(True)
+        if self._src[1]:                               # «Обновить» потом знает, откуда плейлист
+            import playlist_sync
+            playlist_sync.install(self.win).link(name, *self._src, self.tracks, auto=self.c_auto.isChecked())
         self.status.setText(self.t("Ищу треки на YouTube Music и SoundCloud…","Matching tracks on YouTube Music and SoundCloud…"))
         lib = list(self.win.library)
 

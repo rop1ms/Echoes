@@ -29,6 +29,9 @@ The native runtime carries notices and license texts under [`app/montage_native/
 | websockets / PyAV | Network and audio/video integration | BSD-style; linked FFmpeg licenses also apply |
 | PyWinRT packages | Windows integration | MIT |
 | faster-whisper / CTranslate2 | Optional local speech recognition | MIT; each model has its own license |
+| [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) / [Linear](https://github.com/Signalsmith-Audio/linear) | Tempo change in Mix mode (`echoes_mix.dll`) | MIT |
+| [SDL 3](https://github.com/libsdl-org/SDL) 3.4.22 | Gamepad input (`SDL3.dll`) | zlib |
+| [Microsoft Edge WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2) 1.0.4443.33 | Yandex Music sign-in window (`app/ya_login/`) | BSD-style, [`app/assets/licenses/WebView2-LICENSE.txt`](app/assets/licenses/WebView2-LICENSE.txt) |
 | psutil / PyInstaller | Launcher build and process management | BSD-3-Clause / GPL with bootloader exception |
 | MSYS2 runtime libraries | Native editor dependencies | Individual notices bundled with the native runtime |
 

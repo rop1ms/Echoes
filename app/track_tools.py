@@ -18,6 +18,8 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushBut
                              QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QDialogButtonBox,
                              QAbstractItemView)
 
+import flac_badge
+
 
 def _name(t: dict) -> str:
     title = t.get("title") or Path(str(t.get("path", ""))).stem or "Без названия"
@@ -97,6 +99,7 @@ class TrackPicker(QDialog):
         v.addWidget(self.search)
         self.list = QListWidget()
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.list.setItemDelegate(flac_badge.ItemDelegate(self.list))
         self.list.itemChanged.connect(self._on_item)
         self.list.itemClicked.connect(self._toggle)
         v.addWidget(self.list, 1)
@@ -137,6 +140,7 @@ class TrackPicker(QDialog):
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if i in self._checked else Qt.CheckState.Unchecked)
             it.setData(Qt.ItemDataRole.UserRole, i)
+            it.setData(flac_badge.FLAC_ROLE, flac_badge.is_flac(t))
             self.list.addItem(it)
             shown += 1
             if shown >= 3000:

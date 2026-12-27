@@ -263,6 +263,32 @@ def ytm_client(lang="ru"):
         return yt
 
 
+def _ytm_page(what, fn, ok=bool):
+    """fn(клиент) — страница YouTube Music с повторами. YouTube время от времени отвечает «пустой» страницей
+    (без шапки, KeyError 'header'), и раньше один такой ответ означал «исполнителя там нет»: вместо его
+    альбомов показывался SoundCloud. Порядок: обычный клиент → новый (с новым visitor id) → английский."""
+    last, got = None, None
+    for step in range(3):
+        if step == 1:
+            time.sleep(0.4)
+            with _ytm_lock:
+                _ytm_clients.pop("ru", None)
+        yt = ytm_client("en" if step == 2 else "ru")
+        if yt is None:
+            continue
+        try:
+            got = fn(yt)
+            if ok(got):
+                return got
+            _log(f"ytm {what}: пусто, попытка {step + 1}")
+        except Exception as e:                     # noqa: BLE001
+            last = e
+            _log(f"ytm {what}: {type(e).__name__} {e}, попытка {step + 1}")
+    if last is not None and not got:
+        raise last
+    return got
+
+
 def _ytm_query(kind, q, limit):
     """Поиск на YT Music с запасом: русский клиент → английский клиент."""
     last = None
@@ -356,7 +382,7 @@ def ytm_profile(browse_id, limit=None):                 # None — все пес
     if yt is None:
         return info
     try:
-        a = yt.get_artist(browse_id)
+        a = _ytm_page("artist", lambda y: y.get_artist(browse_id))
     except Exception as e:                         # noqa: BLE001
         _log("ytm artist:", e)
         return info
@@ -371,7 +397,7 @@ def ytm_profile(browse_id, limit=None):                 # None — все пес
     # полный список песен артиста — отдельный плейлист
     if songs.get("browseId"):
         try:
-            pl = yt.get_playlist(songs["browseId"], limit=limit)
+            pl = _ytm_page("artist songs", lambda y: y.get_playlist(songs["browseId"], limit=limit))
             items = pl.get("tracks") or items
         except Exception as e:                     # noqa: BLE001
             _log("ytm artist songs:", e)
@@ -619,6 +645,18 @@ def profile(artist: dict) -> dict:
 #  Подбор лучшего совпадения (для импорта Spotify) и «радио» похожих треков
 # ══════════════════════════════════════════════════════════════════════════ #
 
+_VERSION = re.compile(r"(?<!\w)(remix|rmx|slowed|sped up|speed up|nightcore|cover|кавер|8d|reverb|karaoke|караоке|"
+                      r"instrumental|live|acoustic|minus|минус|bass boosted|ремикс)(?!\w)", re.I)
+
+
+def version_penalty(found: str, wanted: str) -> float:
+    """Другая версия (ремикс, кавер, концерт, минус…), которой нет в запросе, — штраф к совпадению. Слова — целиком:
+    «Alive» — не концерт, «Undercover» — не кавер. Просили саму версию, а нашёлся оригинал — тоже штраф."""
+    f = {x.lower() for x in _VERSION.findall(found or "")}
+    w = {x.lower() for x in _VERSION.findall(wanted or "")}
+    return 0.25 * len(f - w) + 0.15 * len(w - f)
+
+
 def find_best(title: str, artist: str, duration: float = 0.0, prefer=("ytm", "sc")):
     """Найти трек «artist — title» сначала на YouTube Music, потом на SoundCloud.
     Возвращает трек в формате интерфейса (с ключом 'score') или None."""
@@ -639,11 +677,7 @@ def find_best(title: str, artist: str, duration: float = 0.0, prefer=("ytm", "sc
             if t.get("snip"):
                 continue
             sc = match_score(cands, t.get("artist", ""), t.get("title", ""), t.get("duration", 0), duration)
-            # на SoundCloud ремиксы/«slowed» и т.п. — штраф, если их нет в запросе
-            low = (t.get("title") or "").lower()
-            for junk in ("remix", "slowed", "sped up", "nightcore", "cover", "8d", "reverb"):
-                if junk in low and junk not in (title or "").lower():
-                    sc -= 0.25
+            sc -= version_penalty(t.get("title", ""), title)
             if sc > bs:
                 best, bs = t, sc
         if best is not None and bs >= 0.72:
@@ -663,19 +697,13 @@ def find_candidates(title: str, artist: str, duration: float = 0.0, limit: int =
     except Exception:                              # noqa: BLE001
         match_score = None
     cands = [(artist or "", title or "")]
-    tl = (title or "").lower()
-    junk_words = ("remix", "slowed", "sped up", "nightcore", "cover", "8d", "reverb", "karaoke",
-                  "instrumental", "live", "acoustic", "minus", "минус", "speed up", "bass boosted")
 
     def score(t):
         if match_score is not None:
             sc = match_score(cands, t.get("artist", ""), t.get("title", ""), t.get("duration", 0), duration)
         else:
             sc = 0.6
-        low = (t.get("title") or "").lower()
-        for junk in junk_words:
-            if junk in low and junk not in tl:
-                sc -= 0.25
+        sc -= version_penalty(t.get("title", ""), title)
         d = t.get("duration") or 0
         if duration and d:
             diff = abs(d - duration)
@@ -787,7 +815,7 @@ def album_tracks(artist: str, title: str) -> dict | None:
     if best is None or bs < 0.6:
         return None
     try:
-        alb = yt.get_album(best["browseId"])
+        alb = _ytm_page("album", lambda y: y.get_album(best["browseId"]), lambda a: (a or {}).get("tracks"))
     except Exception as e:                         # noqa: BLE001
         _log("ytm album:", e)
         return None
@@ -820,17 +848,23 @@ _DISCO_DIR = data_home.root() / "net_cache" / "ytm"
 _DISCO_TTL = 3 * 86400
 
 
+def _disco_empty(d) -> bool:
+    """Ни релизов, ни треков: сбой на той стороне, а не ответ — такое не храним и из кэша не берём."""
+    lists = [v for v in (d or {}).values() if isinstance(v, list)]
+    return not d or (bool(lists) and not any(lists) and not d.get("songs_id"))
+
+
 def _disco_cache(key, fn, force=False):
     f = _DISCO_DIR / (re.sub(r"[^\w-]+", "_", key)[:120] + ".json")
     if not force:
         try:
             d = json.loads(f.read_text("utf-8"))
-            if time.time() - d.get("_ts", 0) < _DISCO_TTL:
+            if time.time() - d.get("_ts", 0) < _DISCO_TTL and not _disco_empty(d):
                 return d
         except Exception:                          # noqa: BLE001
             pass
     d = fn()
-    if d:
+    if d and not _disco_empty(d):
         d["_ts"] = time.time()
         try:
             _DISCO_DIR.mkdir(parents=True, exist_ok=True)
@@ -860,13 +894,33 @@ def _release(r, kind) -> dict:
             "type": (r.get("type") or kind), "thumb_url": _thumb(r.get("thumbnails"))}
 
 
-def ytm_discography(browse_id: str, force=False) -> dict:
+def _discography_by_search(browse_id, name) -> dict:
+    """Запасной путь: страница исполнителя не открылась — его релизы собираем поиском альбомов."""
+    if not name:
+        return {}
+    from track_identity import similarity
+    out = {"name": name, "albums": [], "singles": [], "songs_id": None, "by_search": True}
+    seen = set()
+    for a in _ytm_query("albums", name, 60):
+        arts = a.get("artists") or []
+        mine = any(x.get("id") == browse_id or similarity(name, x.get("name", "")) >= 0.95 for x in arts)
+        if not mine or not a.get("browseId") or a["browseId"] in seen:
+            continue
+        seen.add(a["browseId"])
+        single = (a.get("type") or "").strip().lower() in ("single", "сингл")
+        out["singles" if single else "albums"].append(_release(a, "Сингл" if single else "Альбом"))
+    for k in ("albums", "singles"):
+        out[k].sort(key=lambda r: r["year"], reverse=True)
+    return out if seen else {}
+
+
+def ytm_discography(browse_id: str, force=False, name: str = "") -> dict:
     """{"name", "albums": [...], "singles": [...], "songs_id"} — все релизы, а не первые 10."""
     def load():
         yt = ytm_client()
         if yt is None:
             return None
-        a = yt.get_artist(browse_id)
+        a = _ytm_page("discography", lambda y: y.get_artist(browse_id))
         out = {"name": a.get("name", ""), "albums": [], "singles": [],
                "songs_id": (a.get("songs") or {}).get("browseId")}
         for sec, kind in (("albums", "Альбом"), ("singles", "Сингл")):
@@ -874,15 +928,24 @@ def ytm_discography(browse_id: str, force=False) -> dict:
             items = s.get("results") or []
             if s.get("browseId") and s.get("params"):
                 try:                               # полный список, если у артиста больше 10 релизов
-                    items = yt.get_artist_albums(s["browseId"], s["params"], limit=None) or items
+                    items = _ytm_page("artist albums", lambda y, s=s: y.get_artist_albums(
+                        s["browseId"], s["params"], limit=None)) or items
                 except Exception as e:             # noqa: BLE001
                     _log("ytm artist albums:", e)
             out[sec] = [_release(r, kind) for r in items if r.get("browseId")]
+        if not (out["albums"] or out["singles"] or out["songs_id"]):
+            return None                            # пустую страницу на три дня не запоминать
         return out
     try:
-        return _disco_cache(f"disco_{browse_id}", load, force) or {}
+        d = _disco_cache(f"disco_{browse_id}", load, force)
+        if d:
+            return d
     except Exception as e:                         # noqa: BLE001
         _log("ytm discography:", e)
+    try:
+        return _discography_by_search(browse_id, name)
+    except Exception as e:                         # noqa: BLE001
+        _log("ytm discography (поиск):", e)
         return {}
 
 
@@ -892,7 +955,7 @@ def ytm_album(browse_id: str, force=False) -> dict:
         yt = ytm_client()
         if yt is None:
             return None
-        alb = yt.get_album(browse_id)
+        alb = _ytm_page("album", lambda y: y.get_album(browse_id), lambda a: (a or {}).get("tracks"))
         name = alb.get("title", "")
         cover = _thumb(alb.get("thumbnails"))
         aart = ", ".join(x.get("name", "") for x in (alb.get("artists") or []))
@@ -909,6 +972,8 @@ def ytm_album(browse_id: str, force=False) -> dict:
             if not u["artist"]:
                 u["artist"] = aart
             tracks.append(u)
+        if not tracks:
+            return None
         return {"title": name, "artist": aart, "year": str(alb.get("year") or ""), "type": alb.get("type") or "",
                 "thumb_url": cover, "tracks": tracks, "browseId": browse_id}
     try:
@@ -918,23 +983,33 @@ def ytm_album(browse_id: str, force=False) -> dict:
         return {}
 
 
-def ytm_all_songs(browse_id: str, force=False) -> list:
+def ytm_all_songs(browse_id: str, force=False, name: str = "") -> list:
     """Все песни исполнителя (плейлист «Песни» на его странице YouTube Music)."""
     def load():
-        d = ytm_discography(browse_id)
+        d = ytm_discography(browse_id, name=name)
         sid = d.get("songs_id")
         yt = ytm_client()
         if yt is None or not sid:
             return None
-        pl = yt.get_playlist(sid, limit=None)
+        pl = _ytm_page("all songs", lambda y: y.get_playlist(sid, limit=None), lambda x: (x or {}).get("tracks"))
         out = [_ui_track(_ytm_song(s)) for s in (pl.get("tracks") or []) if s.get("videoId")]
         for t in out:
             t["artist"] = t["artist"] or d.get("name", "")
-        return {"tracks": out}
+        return {"tracks": out} if out else None
     try:
-        return (_disco_cache(f"songs_{browse_id}", load, force) or {}).get("tracks", [])
+        got = (_disco_cache(f"songs_{browse_id}", load, force) or {}).get("tracks", [])
+        if got or not name:
+            return got
     except Exception as e:                         # noqa: BLE001
         _log("ytm all songs:", e)
+        if not name:
+            return []
+    try:                                           # плейлист «Песни» не открылся — песни исполнителя из поиска
+        from track_identity import similarity
+        return [_ui_track(t) for t in ytm_search(name, 60)
+                if any(similarity(name, x) >= 0.95 for x in re.split(r",\s*", t.get("artist", "")))]
+    except Exception as e:                         # noqa: BLE001
+        _log("ytm all songs (поиск):", e)
         return []
 
 

@@ -96,7 +96,10 @@ def track(raw,provider):
     try:duration=max(0.,min(36000.,float(raw.get('durationMs',0))/1000 if raw.get('durationMs') else float(raw.get('duration') or 0)))
     except (ValueError,TypeError,OverflowError):duration=0.
     albums=raw.get('albums') or [];album=albums[0] if isinstance(albums,list) and albums else raw.get('album','')
-    return {'title':title,'artist':artist,'duration':duration,'album':text(album.get('title') if isinstance(album,dict) else album,200)}
+    out={'title':title,'artist':artist,'duration':duration,'album':text(album.get('title') if isinstance(album,dict) else album,200)}
+    uri=str(raw.get('coverUri') or '')
+    if provider=='yandex' and re.fullmatch(r'avatars\.yandex\.net/[\w./-]+/%%',uri):out['cover']='https://'+uri.replace('%%','200x200')
+    return out
 
 def selection(root,provider):
     best=None

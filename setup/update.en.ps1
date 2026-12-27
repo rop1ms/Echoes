@@ -119,7 +119,7 @@ Get-ChildItem -Path $SRC_APP -File | ForEach-Object {
         if ($ok) { $changed++; Info "updated $($_.Name)" } else { $failed += $_.Name }
     } else { $same++ }
 }
-foreach ($assetFolder in @('assets', 'discord_assets', 'dsl_themes', 'montage_native', 'sounds')) {
+foreach ($assetFolder in @('assets', 'discord_assets', 'dsl_themes', 'montage_native', 'sounds', 'ya_login')) {
     $assetSource = Join-Path $SRC_APP $assetFolder
     if (Test-Path -LiteralPath $assetSource) {
         $assetTarget = Join-Path $APP $assetFolder

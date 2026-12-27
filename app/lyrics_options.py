@@ -98,7 +98,7 @@ class LyricsOptions(QObject):
     def render(self):
         self.data_revision += 1
         panel = self.view._text_panel
-        position = panel._pos
+        position = panel._now_ms()
         self.original_set(self.source)
         self.display_lines = self.view._lines
         mode = self.win.settings.get('lyrics_translation_mode', 'below')
@@ -110,7 +110,7 @@ class LyricsOptions(QObject):
                 line['words'] = None
             panel.load(lines, self.view._has_timings)
             self.display_lines = lines
-        panel.set_pos_ms(position[0])
+        panel.set_pos_ms(position)
         self.apply_style()
 
     def _ready(self, generation, translated, error):
